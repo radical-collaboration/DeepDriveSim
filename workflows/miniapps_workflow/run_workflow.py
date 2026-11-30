@@ -32,6 +32,8 @@ async def run_miniapps(config_file: str) -> None:
         engine_concurrent = await ConcurrentExecutionBackend()
         asyncflow = await WorkflowEngine.create(engine_concurrent)
 
+    cfg["engine"] = backend
+
     # --- Telemetry
     telemetry = None
     if cfg.get("telemetry", True):
@@ -60,6 +62,9 @@ async def run_miniapps(config_file: str) -> None:
     try:
         await asyncio.gather(*[r.start() for r in replicas])
     except Exception as e:
+        import traceback
+
+        traceback.print_exc()
         print(f"An error occurred during workflow execution: {e}")
     finally:
         await asyncio.gather(*[r.close() for r in replicas])

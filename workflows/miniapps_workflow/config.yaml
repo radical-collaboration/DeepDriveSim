@@ -17,6 +17,11 @@ miniapps_data_ready:      4     # signal inference-ready after this many sims co
                                 # both normally-finished and prediction-cancelled sims)
 train_every_n_sims:       4     # new sims completed since last training run before retraining
                                 # (defaults to miniapps_data_ready when absent)
+gpus_per_node:            4     # total GPUs on the node (Dragon only)
+gpu_id:                   0     # GPU reserved for this replica's training/inference (Dragon only)
+                                # set per-replica: 0 for replica 0, 1 for replica 1, etc.
+free_resources_for_train: true  # cancels sims to free CPU slots (Concurrent only; no effect on Dragon)
+miniapps_data_ready:      4     # signal inference-ready after this many sims complete
 phase:                    0
 num_step:                 100
 num_epochs:               100
