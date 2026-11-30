@@ -163,15 +163,20 @@ def main():
     # Emulated policy: score is a deterministic function of (sim_tag, iteration)
     # so stop_simulation() makes reproducible decisions across runs.
     # A real workflow would replace this with model inference output.
-    # Only data_<rank>_<sim>.h5 files are sims.
+    # Score every sim with data: finished ones (phase<N>/) and running ones,
+    # whose early checkpoint is in phase<N>/ckpt/.  Only data_<rank>_<sim>.h5
+    # files count; the ckpt directory itself is not a sim.
     results = {}
-    for filename in os.listdir(root_path):
-        if not (filename.startswith("data_") and filename.endswith(".h5")):
+    for d in (root_path, os.path.join(root_path, "ckpt")):
+        if not os.path.isdir(d):
             continue
-        sim_tag = int(filename[: -len(".h5")].split("_")[-1])
-        # A str seed: a tuple raises TypeError on Python 3.11+.
-        rng = random.Random(f"{sim_tag}:{args.iteration}")
-        results[sim_tag] = rng.random()
+        for filename in os.listdir(d):
+            if not (filename.startswith("data_") and filename.endswith(".h5")):
+                continue
+            sim_tag = int(filename[: -len(".h5")].split("_")[-1])
+            # A str seed: a tuple raises TypeError on Python 3.11+.
+            rng = random.Random(f"{sim_tag}:{args.iteration}")
+            results[sim_tag] = rng.random()
 
     with open(args.output_file, "w") as f:
         yaml.dump(results, f, sort_keys=True)
