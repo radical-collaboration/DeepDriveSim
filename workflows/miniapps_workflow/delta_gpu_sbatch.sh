@@ -95,11 +95,11 @@ if [ "${DDSIM_BACKEND}" = "dragon" ]; then
     else
         DRAGON_MODE="-s"
     fi
-    echo "Running: dragon ${DRAGON_MODE} run_workflow.py  (nodes=${SLURM_NNODES:-1})"
-    dragon ${DRAGON_MODE} run_workflow.py
+    echo "Running: dragon ${DRAGON_MODE} run_workflow.py  (nodes=${SLURM_NNODES:-1}) $*"
+    dragon ${DRAGON_MODE} run_workflow.py "$@"
 else
-    echo "Running: python run_workflow.py  (backend=${DDSIM_BACKEND})"
-    python run_workflow.py
+    echo "Running: python run_workflow.py  (backend=${DDSIM_BACKEND}) $*"
+    python run_workflow.py "$@"
 fi
 
 echo ""

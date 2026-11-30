@@ -99,11 +99,11 @@ if [ "${DDSIM_BACKEND}" = "dragon" ]; then
     else
         DRAGON_MODE="-s"
     fi
-    echo "Running: dragon ${DRAGON_MODE} run_workflow.py  (nodes=${SLURM_NNODES:-1})"
-    dragon ${DRAGON_MODE} run_workflow.py --config_file config.yaml
+    echo "Running: dragon ${DRAGON_MODE} run_workflow.py  (nodes=${SLURM_NNODES:-1}) $*"
+    dragon ${DRAGON_MODE} run_workflow.py --config_file config.yaml "$@"
 else
-    echo "Running: python run_workflow.py  (backend=${DDSIM_BACKEND})"
-    python run_workflow.py --config_file config.yaml
+    echo "Running: python run_workflow.py  (backend=${DDSIM_BACKEND}) $*"
+    python run_workflow.py --config_file config.yaml "$@"
 fi
 
 echo ""

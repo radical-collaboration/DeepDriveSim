@@ -158,6 +158,22 @@ dragon -s run_workflow.py --config_file config.yaml --resume   # DDMD: --config
 - Without `--resume` the run starts fresh (MiniApps and Dummy wipe their run folder as before). With `--resume` and no checkpoint, the run starts fresh with a warning.
 - MiniApps and Dummy now keep their run folder when a run stops before it finishes, so it can be resumed; the folder is still removed when the run finishes.
 
+Under Slurm, submit the same script again and add `--resume`; the sbatch scripts pass their
+arguments through to `run_workflow.py`:
+
+```bash
+# First submission
+sbatch delta_gpu_sbatch.sh
+
+# Job hit the time limit (or was scancelled) — continue where it stopped
+sbatch delta_gpu_sbatch.sh --resume
+```
+
+Repeat as often as needed: each run writes its own checkpoint, so a long campaign can cross
+several jobs. Check the job log for `Resumed from .../ddsim_checkpoint.json: N sim(s)
+already finished` to confirm the flag took effect; the `Running: ...` line echoes the
+arguments it received.
+
 ---
 
 ## 4. Plotting Telemetry (`miniapps_workflow`)

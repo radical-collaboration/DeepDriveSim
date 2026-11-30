@@ -109,11 +109,11 @@ if [ "${DDSIM_BACKEND}" = "dragon" ]; then
     else
         DRAGON_MODE="-s"
     fi
-    echo "Running: dragon ${DRAGON_MODE} run_workflow.py  (nodes=${SLURM_NNODES:-1})"
-    dragon ${DRAGON_MODE} run_workflow.py -c config_gmvae.yaml 
+    echo "Running: dragon ${DRAGON_MODE} run_workflow.py  (nodes=${SLURM_NNODES:-1}) $*"
+    dragon ${DRAGON_MODE} run_workflow.py -c config_gmvae.yaml "$@"
 else
-    echo "Running: python run_workflow.py  (backend=${DDSIM_BACKEND})"
-    python run_workflow.py -c config_gmvae.yaml
+    echo "Running: python run_workflow.py  (backend=${DDSIM_BACKEND}) $*"
+    python run_workflow.py -c config_gmvae.yaml "$@"
 fi
 
 echo ""

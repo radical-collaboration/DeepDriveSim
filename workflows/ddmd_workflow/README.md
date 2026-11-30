@@ -123,6 +123,39 @@ conda activate /path/to/conda_env/deepdrivesim
 python run_workflow.py -c /path/to/config.yaml
 ```
 
+### 5. Restarting a Stopped Run
+
+A DDMD run can be continued after it stops (time limit, `scancel`, a node failure, Ctrl-C).
+The workflow keeps a checkpoint, `ddsim_checkpoint.json`, in its experiment directory, and
+updates it after each finished simulation, after each training iteration and when the run
+stops.
+
+Add `--resume` to continue. Note that DDMD's config flag is `-c` / `--config`, not
+`--config_file`:
+
+```bash
+# Through SLURM: submit the same script again with the flag
+sbatch delta_gpu_sbatch.sh --resume
+
+# Manually
+python run_workflow.py -c /path/to/config.yaml --resume
+```
+
+What carries over:
+
+- Simulations that already finished in the current stage are skipped. Ones that were queued
+  or still running when the run stopped are started again from the beginning.
+- `stage_idx` and the training iteration continue from where they were, so a run stopped in
+  stage 3 of `max_iteration` stages resumes in stage 3 rather than starting over.
+- From stage 1 onward, simulations restart from the previous stage's restart files, which is
+  what a fresh stage does anyway.
+
+Without `--resume` the run starts from stage 0 and ignores any existing checkpoint. With
+`--resume` and no checkpoint file, it starts fresh and logs a warning.
+
+Each replica keeps its own checkpoint: with `num_replicas > 1`, every `<experiment_dir>-ddmdN`
+directory has its own `ddsim_checkpoint.json` and resumes independently.
+
 ## Execution Backends
 
 The workflow engine supports two backends, configured in `run_workflow.py`:
