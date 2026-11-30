@@ -42,6 +42,15 @@ class MiniAppsWorkflow(DDSimManager):
         self._on_ready = kwargs.get("on_ready", None)
         self._data_ready_signaled = False
         self.miniapps_data_ready = int(cfg.get("miniapps_data_ready", 3))
+        # How many new completed sims (since last training run) to wait for.
+        # Defaults to miniapps_data_ready so a single key covers both uses.
+        # Note: completed_sims counts both normally-finished and
+        # prediction-cancelled sims; set train_every_n_sims explicitly to
+        # count only data-producing sims if that distinction matters.
+        self.train_every_n_sims = int(
+            cfg.get("train_every_n_sims", cfg.get("miniapps_data_ready", 3))
+        )
+        self._sims_at_last_train = 0
 
         _home_base = Path(
             kwargs.get("home_dir", cfg.get("home_dir", Path.home() / "MiniApps"))
@@ -50,6 +59,10 @@ class MiniAppsWorkflow(DDSimManager):
         self.clean_dir(self.home_dir)
 
         self.sim_output_dir = self._ensure_dir(self.home_dir / "sim_output")
+        self.model_dir = self._ensure_dir(self.home_dir / "model_output" / "train")
+        self.prediction_dir = self._ensure_dir(
+            self.home_dir / "model_output" / "predict"
+        )
 
         _default_src = str(Path(__file__).parent)
         self.src_dir = cfg.get("src_dir") or _default_src
@@ -81,12 +94,17 @@ class MiniAppsWorkflow(DDSimManager):
         self.phase = int(cfg.get("phase", 0))
         self.num_step = int(cfg.get("num_step", 1000))
         self.num_epochs = int(cfg.get("num_epochs", 1000))
-        self.num_mult = int(cfg.get("num_epochs", 1))
+        self.num_mult = int(cfg.get("num_mult", 1))
         self.retrain_model = True
         self.sim_predictions = {}
 
         self.clean_unregistered_sims = bool(cfg.get("clean_unregistered_sims", False))
         self.engine = cfg.get("engine", "concurrent")
+        self.gpus_per_node = int(cfg.get("gpus_per_node", 4))
+        # GPU reserved for training/inference on this node.
+        # Set per-replica (e.g. gpu_id: 0 for replica 0, gpu_id: 1 for replica 1)
+        # so each replica's training/inference task stays on its own GPU.
+        self.gpu_id = int(cfg.get("gpu_id", 0))
 
         self.register_tasks()
         self.sim_inputs = {}
@@ -132,6 +150,7 @@ class MiniAppsWorkflow(DDSimManager):
     def _training_cmd(self) -> str:
         args = (
             f"--data_root_dir {self.sim_output_dir} "
+            f"--model_dir {self.model_dir} "
             f"--instance_index {self.iteration} "
             f"--phase {self.phase} "
             f"--num_epochs {self.num_epochs}"
@@ -141,6 +160,7 @@ class MiniAppsWorkflow(DDSimManager):
     def _prediction_cmd(self) -> str:
         args = (
             f"--data_root_dir {self.sim_output_dir} "
+            f"--model_dir {self.prediction_dir} "
             f"--instance_index {self.iteration} "
             f"--phase {self.phase} "
             f"--num_epochs {self.num_epochs} "
@@ -160,29 +180,38 @@ class MiniAppsWorkflow(DDSimManager):
 
     # --------------------------------------------------------------------------
     def register_tasks(self):
-        # Build engine-specific task descriptions for R1 telemetry.
-        # Dragon uses process_templates (ranks + cores/gpus per rank);
-        # concurrent uses direct cpus/gpus keys.
+        # Build engine-specific task descriptions.
+        # Dragon pins GPU affinity via Policy: GPU 0 reserved for training/prediction,
+        # remaining GPUs shared among simulations.
+        # Concurrent backend uses plain cpus/gpus counts.
         if self.engine == "dragon":
-            _sim_desc = {
-                "process_templates": [[1]],
-                "cores_per_rank": 1,
-                "gpus_per_rank": 0,
-            }
+            from dragon.infrastructure.policy import Policy
+
+            # Each replica pins its training/inference to self.gpu_id so
+            # multiple replicas on the same node each use a different GPU.
+            _train_gpu = [self.gpu_id]
+            # Simulations use every GPU except the training/inference one.
+            # If gpus_per_node == 1 there is no spare GPU; pass an empty
+            # affinity list so Dragon schedules simulations freely.
+            _sim_gpus = [g for g in range(self.gpus_per_node) if g != self.gpu_id]
+            _sim_policy = Policy(gpu_affinity=_sim_gpus) if _sim_gpus else Policy()
+            _sim_desc = {"process_template": {"policy": _sim_policy}}
             _train_desc = {
-                "process_templates": [[1]],
-                "cores_per_rank": self.training_cores,
-                "gpus_per_rank": 1,
+                "process_template": {"policy": Policy(gpu_affinity=_train_gpu)}
             }
+            # Inference shares the training GPU (same intent on Dragon and
+            # Concurrent: both run inference on GPU).
+            # training_cores controls Concurrent CPU slots; on Dragon, CPU
+            # pinning would require Policy(cpu_affinity=[...]) — not wired.
             _pred_desc = {
-                "process_templates": [[1]],
-                "cores_per_rank": 1,
-                "gpus_per_rank": 0,
+                "process_template": {"policy": Policy(gpu_affinity=_train_gpu)}
             }
         else:
             _sim_desc = {"cpus": 1}
+            # training_cores reserves CPU slots; gpus: 1 matches Dragon intent
+            # (inference and training both run on GPU).
             _train_desc = {"cpus": self.training_cores, "gpus": 1}
-            _pred_desc = {"cpus": 1}
+            _pred_desc = {"cpus": 1, "gpus": 1}
 
         # ── Simulation ────────────────────────────────────────────────────────
         @self.flow.executable_task(capture_stdio=True)
@@ -242,47 +271,20 @@ class MiniAppsWorkflow(DDSimManager):
                 raise ValueError(f"Unable to add sim {sim_idx} to queue")
 
     async def check_train_status(self):
-        try:
-            from mpi4py import MPI
-
-            comm = MPI.COMM_WORLD
-            ranks = comm.Get_size()
-        except Exception:
-            ranks = 1
-
-        root_path = Path(self.sim_output_dir, "phase0")
-        next_iter = self.iteration + 1
-        filenames = [
-            Path(root_path, f"data_{rank}_{next_iter}.h5") for rank in range(ranks)
-        ]
-
+        n_new = len(self.completed_sims) - self._sims_at_last_train
+        if n_new >= self.train_every_n_sims:
+            return True
+        # Safety: if nothing is running or queued, no new data will ever arrive.
+        if not self.registered_sims and self.sim_task_queue.empty():
+            return True
         self.logger.info(
-            f"Waiting for {len(filenames)} file to start training...",
+            f"Waiting for training data: {n_new}/{self.train_every_n_sims} new sims.",
             component=self.name,
         )
-        start_trainig = False
-        while True:
-            if start_trainig:
-                break
-            start_trainig = True
-            for filename in filenames:
-                if not filename.exists():
-                    if self.debug:
-                        self.logger.info(
-                            f"File {filename} not found yet, wait...",
-                            component=self.name,
-                        )
-                    start_trainig = False
-                    await asyncio.sleep(5)
-                    break
-
-        self.logger.info(
-            "All required files are available. Starting training...",
-            component=self.name,
-        )
-        return True
+        return False
 
     async def train_model(self):
+        self._sims_at_last_train = len(self.completed_sims)
         self.iteration += 1
         if self.debug:
             self.logger.info(
