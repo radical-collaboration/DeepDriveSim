@@ -103,7 +103,10 @@ def main():
     except Exception:
         device = "cpu"
 
-    wf.readNonMPI(args.read_size, root_path, args.instance_index)
+    # Train on the sims' early checkpoints (phase<N>/ckpt/), the files
+    # check_train_status waits for: a sim writes its final output to
+    # phase<N>/ only when it ends, so reading there fails while sims still run.
+    wf.readNonMPI(args.read_size, root_path + "ckpt/", args.instance_index)
     wf.sleep(args.preprocess_time)
     wf.generateRandomNumber(device, args.num_sample * args.dense_dim_in)
     wf.generateRandomNumber(device, args.dense_dim_in * args.dense_dim_out)
