@@ -203,6 +203,9 @@ class DDMdWorkflow(DDSimManager):
             self.run_workflow = False
             return
 
+        # Sim ids 0..num_sims-1 are reused every stage, so completed_sims
+        # holds the current stage only.
+        self.completed_sims.clear()
         for sim_idx in range(self.num_sims):
             await self.sim_task_queue.put({"sim_idx": sim_idx})
             self.sim_inputs[sim_idx] = None
@@ -218,7 +221,7 @@ class DDMdWorkflow(DDSimManager):
     # --------------------------------------------------------------------------
     async def check_train_status(self):
         """Return True when all simulations for the current iteration have finished."""
-        return len(self.completed_sims) == self.num_sims * (self.stage_idx + 1)
+        return len(self.completed_sims) >= self.num_sims
 
     # --------------------------------------------------------------------------
     def _init_update_config(self, cfg):
