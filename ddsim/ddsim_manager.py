@@ -4,7 +4,11 @@
 # ------------------------------------------------------------------------------
 
 import asyncio
+import json
+import os
 from collections import OrderedDict
+from pathlib import Path
+from typing import Optional
 
 from ddsim.logger import Logger
 
@@ -33,9 +37,27 @@ class DDSimManager:
         - close
     Optional:
         - free_resources_for_train (default False)
+        - checkpoint_file, checkpoint_state, restore_checkpoint_state
+          (checkpoint / restart, see "Checkpoint and restart" below)
+
+    Checkpoint and restart
+    ----------------------
+    When ``checkpoint_file`` is set, the manager writes a small JSON file
+    after every finished sim, after each training round, after
+    ``finalize_results`` and when the run stops (normally, on error, or on
+    SIGTERM/Ctrl-C).  It holds the finished sim ids plus whatever the
+    subclass returns from ``checkpoint_state()``.
+
+    With ``resume=True`` the manager reads that file before the run starts:
+    finished sims are dropped from the queue (queued and running sims run
+    again from the start) and ``restore_checkpoint_state()`` gets the
+    subclass state back.  A run whose checkpoint says it already finished
+    returns at once.
     """
 
-    def __init__(self, name: str = "ddsim"):
+    CHECKPOINT_VERSION = 1
+
+    def __init__(self, name: str = "ddsim", resume: bool = False):
         self.name = name
         self.workflow_id = name
         self.logger = Logger(name=name, use_colors=True)
@@ -63,6 +85,13 @@ class DDSimManager:
         # _on_sim_done uses this to distinguish a permanent kill (no re-queue)
         # from a resource-freeing cancel (re-queue).
         self._perm_cancelled: set = set()
+
+        # Checkpoint / restart.  Subclasses set checkpoint_file to a path in
+        # their run folder; None turns checkpointing off.
+        self.checkpoint_file: Optional[Path] = None
+        self.resume = bool(resume)
+        self.resumed = False  # True once a checkpoint was loaded
+        self.run_finished = False  # True once the run ended normally
 
         self.shutting_down = asyncio.Event()
         self.logger.separator(f"{self.name} MANAGER STARTING")
@@ -94,6 +123,120 @@ class DDSimManager:
         await self.close()
 
     # --------------------------------------------------------------------------
+    # Checkpoint / restart
+    # --------------------------------------------------------------------------
+    def checkpoint_state(self) -> dict:
+        """Workflow state to save (JSON types only). Override in subclass."""
+        return {}
+
+    def restore_checkpoint_state(self, state: dict) -> None:
+        """Put back what checkpoint_state() saved. Override in subclass."""
+
+    def checkpoint_exists(self) -> bool:
+        return self.checkpoint_file is not None and Path(self.checkpoint_file).exists()
+
+    def save_checkpoint(self) -> None:
+        """Write the checkpoint atomically (temp file + rename).
+
+        Never raises: a failed write is logged and the run goes on.
+        """
+        if self.checkpoint_file is None:
+            return
+        path = Path(self.checkpoint_file)
+        data = {
+            "version": self.CHECKPOINT_VERSION,
+            "workflow": type(self).__name__,
+            "name": self.name,
+            "finished": self.run_finished,
+            "completed_sims": sorted(self.completed_sims, key=str),
+            "failed_sims": sorted(getattr(self, "failed_sims", ()), key=str),
+            "state": self.checkpoint_state(),
+        }
+        tmp = path.with_name(path.name + ".tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(tmp, "w") as f:
+                json.dump(data, f, indent=1)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+        except (OSError, TypeError, ValueError) as e:
+            self.logger.error(
+                f"Could not write checkpoint {path}: {e}", component=self.name
+            )
+
+    def read_checkpoint(self) -> Optional[dict]:
+        """Return the checkpoint contents, or None if there is none."""
+        if not self.checkpoint_exists():
+            return None
+        path = Path(self.checkpoint_file)
+        with open(path) as f:
+            data = json.load(f)
+        if data.get("version") != self.CHECKPOINT_VERSION:
+            raise ValueError(
+                f"{path}: checkpoint version {data.get('version')!r}, "
+                f"expected {self.CHECKPOINT_VERSION}"
+            )
+        if data.get("workflow") != type(self).__name__:
+            raise ValueError(
+                f"{path}: checkpoint is for {data.get('workflow')!r}, "
+                f"not {type(self).__name__!r}"
+            )
+        return data
+
+    def load_checkpoint(self) -> bool:
+        """Restore state from the checkpoint. Returns True if one was loaded.
+
+        Without a checkpoint file the run starts fresh (with a warning).
+        """
+        self.resume = False  # the request is handled; start() won't ask again
+        data = self.read_checkpoint()
+        if data is None:
+            self.logger.warning(
+                f"--resume given but no checkpoint at {self.checkpoint_file}; "
+                "starting fresh",
+                component=self.name,
+            )
+            return False
+        self.completed_sims = set(data.get("completed_sims", []))
+        if hasattr(self, "failed_sims"):
+            self.failed_sims = set(data.get("failed_sims", []))
+        self.run_finished = bool(data.get("finished", False))
+        self.restore_checkpoint_state(data.get("state") or {})
+        self.resumed = True
+        self.logger.info(
+            f"Resumed from {self.checkpoint_file}: "
+            f"{len(self.completed_sims)} sim(s) already finished"
+            + (" (run had finished)" if self.run_finished else ""),
+            component=self.name,
+        )
+        return True
+
+    def _drop_finished_from_queue(self) -> None:
+        """Remove finished sims from sim_task_queue.
+
+        Queue items are ``{"sim_idx": ...}`` dicts; anything else (such as a
+        None sentinel) stays.
+        """
+        done = self.completed_sims | set(getattr(self, "failed_sims", ()))
+        if not done:
+            return
+        kept, dropped = [], 0
+        while not self.sim_task_queue.empty():
+            item = self.sim_task_queue.get_nowait()
+            if isinstance(item, dict) and item.get("sim_idx") in done:
+                dropped += 1
+            else:
+                kept.append(item)
+        for item in kept:
+            self.sim_task_queue.put_nowait(item)
+        if dropped:
+            self.logger.info(
+                f"Skipping {dropped} finished sim(s) from the checkpoint",
+                component=self.name,
+            )
+
+    # --------------------------------------------------------------------------
     def _on_sim_done(self, task: asyncio.Task, sim_idx) -> None:
         """
         Done-callback registered on every simulation task.
@@ -115,6 +258,7 @@ class DDSimManager:
                 # Confirmed permanent kill — count it now that the task is gone.
                 self._perm_cancelled.discard(sim_idx)
                 self.completed_sims.add(sim_idx)
+                self.save_checkpoint()
             else:
                 self.logger.info(
                     f"Sim {sim_idx} cancelled for resources — re-queuing",
@@ -138,6 +282,7 @@ class DDSimManager:
                     )
                 if self.call_post_process_sim:
                     asyncio.ensure_future(self.post_process_sim(sim_idx))
+            self.save_checkpoint()
 
     # --------------------------------------------------------------------------
     async def submit_sims(self):
@@ -253,12 +398,23 @@ class DDSimManager:
         Main loop: submit sims, train, evaluate, cancel, finalize — until all done.
         """
 
+        if self.resume:
+            self.load_checkpoint()
+        if self.run_finished:
+            self.logger.info(
+                "Checkpoint says this run already finished — nothing to do",
+                component=self.name,
+            )
+            return
+
         flow = self.flow
         workflow = self
 
         @flow.block
         async def run_workflow():
             await workflow.init_sim_queue()
+            if workflow.resumed:
+                workflow._drop_finished_from_queue()
             submit_task = asyncio.create_task(workflow.submit_sims())
 
             wm = None
@@ -288,6 +444,7 @@ class DDSimManager:
                             workflow.logger.task_completed(
                                 "Model Training", component=f"{workflow.name}-train"
                             )
+                        workflow.save_checkpoint()
                     else:
                         await asyncio.sleep(workflow.sleep_time)
 
@@ -320,6 +477,7 @@ class DDSimManager:
                                 component=f"{workflow.name}-finalize",
                             )
                         await workflow.finalize_results()
+                        workflow.save_checkpoint()
                         if workflow.debug:
                             workflow.logger.task_completed(
                                 "Finalize Results",
@@ -346,8 +504,23 @@ class DDSimManager:
                         *workflow.registered_sims.values(), return_exceptions=True
                     )
 
+                # The loop only leaves with run_workflow=False when the run is
+                # done; an error, Ctrl-C or SIGTERM leaves it True.  Sims that
+                # were still running are not in completed_sims, so a resumed
+                # run starts them again.
+                workflow.run_finished = not workflow.run_workflow
+                workflow.save_checkpoint()
+
             workflow.logger.manager_exiting()
             workflow.logger.separator(f"{workflow.name} MANAGER FINISHED")
 
-        await run_workflow()
+        try:
+            await run_workflow()
+        finally:
+            # On cancel (SIGTERM, Ctrl-C) this runs at once, while the block
+            # body is still cleaning up in its own task: write the checkpoint
+            # here too so it is on disk even if that cleanup is cut short.
+            # Sims still running are not in completed_sims, so they re-run.
+            if not self.run_finished:
+                self.save_checkpoint()
         await self.close()

@@ -6,11 +6,14 @@ from pathlib import Path
 
 from radical.asyncflow import WorkflowEngine
 
-from ddsim.util import load_config
+from ddsim.util import add_resume_argument, cancel_on_sigterm, load_config
 from workflows.dummy_workflow.dummy_workflow import DummyWorkflow
 
 
-async def run_dummy(config_file: str) -> None:
+async def run_dummy(config_file: str, resume: bool = False) -> None:
+    # SIGTERM (scancel, time limit) stops the run cleanly and writes the
+    # checkpoint; continue it with --resume.
+    cancel_on_sigterm()
     cfg = load_config(config_file)
     backend = os.environ.get("DDSIM_BACKEND", "dragon")
     num_replicas = cfg.get("num_replicas", 1)
@@ -62,6 +65,7 @@ async def run_dummy(config_file: str) -> None:
             name=_replica_name(i),
             asyncflow=asyncflow,
             home_dir=str(home_dir),
+            resume=resume,
         )
         for i in range(num_replicas)
     ]
@@ -111,8 +115,9 @@ if __name__ == "__main__":
         help="Path to workflow config file",
     )
 
+    add_resume_argument(parser)
     args = parser.parse_args()
     if not Path(args.config_file).exists():
         parser.error(f"Config file not found: {args.config_file}")
 
-    asyncio.run(run_dummy(args.config_file))
+    asyncio.run(run_dummy(args.config_file, resume=args.resume))

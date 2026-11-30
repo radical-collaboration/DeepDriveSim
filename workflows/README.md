@@ -142,6 +142,22 @@ sbatch gpu_sbatch.sh
 
 Edit `#SBATCH --time` and `#SBATCH -A` before submitting. Output goes to `slurm-<jobid>.out` in the working directory.
 
+### Restarting a Stopped Run
+
+Every workflow writes a checkpoint, `ddsim_checkpoint.json`, in its run folder (`<home_dir>/<name>` for MiniApps and Dummy, the experiment directory for DDMD, `work_dir` for Exchange). It is updated after each finished sim, after each training round and when the run stops, including on Ctrl-C and on SIGTERM (`scancel` or the Slurm time limit).
+
+To continue a stopped run, start it again with the same config and `--resume`:
+
+```bash
+dragon -s run_workflow.py --config_file config.yaml --resume   # DDMD: --config
+```
+
+- Finished sims are skipped. Sims that were queued or running when the run stopped start again from the beginning.
+- Training and stage counters (iteration, DDMD stage) carry on from where they were.
+- Exchange continues at the first cycle whose exchange had not finished; it keeps a copy of the replica checkpoints after every exchange in `work_dir/restart/`.
+- Without `--resume` the run starts fresh (MiniApps and Dummy wipe their run folder as before). With `--resume` and no checkpoint, the run starts fresh with a warning.
+- MiniApps and Dummy now keep their run folder when a run stops before it finishes, so it can be resumed; the folder is still removed when the run finishes.
+
 ---
 
 ## 4. Plotting Telemetry (`miniapps_workflow`)

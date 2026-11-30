@@ -5,11 +5,14 @@ import os
 
 from radical.asyncflow import WorkflowEngine
 
-from ddsim.util import load_config
+from ddsim.util import add_resume_argument, cancel_on_sigterm, load_config
 from workflows.ddmd_workflow.ddmd_workflow import DDMdWorkflow
 
 
-async def run_ddmd(config_file: str) -> None:
+async def run_ddmd(config_file: str, resume: bool = False) -> None:
+    # SIGTERM (scancel, time limit) stops the run cleanly and writes the
+    # checkpoint; continue it with --resume.
+    cancel_on_sigterm()
     cfg = load_config(config_file)
     backend = os.environ.get("DDSIM_BACKEND", "dragon")
     num_replicas = cfg.get("num_replicas", 1)
@@ -47,6 +50,7 @@ async def run_ddmd(config_file: str) -> None:
             camp_config=config_file,
             name=f"ddmd{i + 1}",
             asyncflow=asyncflow,
+            resume=resume,
         )
         for i in range(num_replicas)
     ]
@@ -93,5 +97,6 @@ if __name__ == "__main__":
         default="config.yaml",
         help="Path to YAML config file (default: config.yaml next to this script)",
     )
+    add_resume_argument(parser)
     args = parser.parse_args()
-    asyncio.run(run_ddmd(args.config))
+    asyncio.run(run_ddmd(args.config, resume=args.resume))

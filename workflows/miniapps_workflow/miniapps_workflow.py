@@ -34,7 +34,9 @@ class MiniAppsWorkflow(DDSimManager):
 
     def __init__(self, config: dict = None, **kwargs):
         cfg = config or {}
-        super().__init__(name=kwargs.get("name", "miniapps"))
+        super().__init__(
+            name=kwargs.get("name", "miniapps"), resume=kwargs.get("resume", False)
+        )
         self.debug = config.get("debug", False)
 
         self.flow = kwargs.get("asyncflow", None)
@@ -56,7 +58,10 @@ class MiniAppsWorkflow(DDSimManager):
             kwargs.get("home_dir", cfg.get("home_dir", Path.home() / "MiniApps"))
         )
         self.home_dir = self._ensure_dir(_home_base / self.name)
-        self.clean_dir(self.home_dir)
+        self.checkpoint_file = self.home_dir / "ddsim_checkpoint.json"
+        # A resumed run keeps the previous run's folder; a fresh run wipes it.
+        if not (self.resume and self.checkpoint_exists()):
+            self.clean_dir(self.home_dir)
 
         self.sim_output_dir = self._ensure_dir(self.home_dir / "sim_output")
         self.model_dir = self._ensure_dir(self.home_dir / "model_output" / "train")
@@ -331,8 +336,29 @@ class MiniAppsWorkflow(DDSimManager):
     async def post_process_sim(self, sim_idx):
         pass
 
+    # --------------------------------------------------------------------------
+    def checkpoint_state(self) -> dict:
+        # _data_ready_signaled is left out on purpose: after a restart the
+        # downstream workflows are new, so finalize_results signals again.
+        return {
+            "iteration": self.iteration,
+            "sims_at_last_train": self._sims_at_last_train,
+        }
+
+    def restore_checkpoint_state(self, state: dict) -> None:
+        self.iteration = int(state.get("iteration", 0))
+        self._sims_at_last_train = int(state.get("sims_at_last_train", 0))
+
     async def close(self):
         # Temporary cleanup to test campaign manager and aid Disk quota exceeded.
+        # An unfinished run keeps its folder (and checkpoint) for --resume.
+        if not self.run_finished:
+            if self.checkpoint_file is not None:
+                self.logger.info(
+                    f"Run not finished — keeping {self.home_dir} for --resume",
+                    component=self.name,
+                )
+            return
         if self.home_dir.exists():
             shutil.rmtree(self.home_dir, ignore_errors=True)
             self.logger.info(

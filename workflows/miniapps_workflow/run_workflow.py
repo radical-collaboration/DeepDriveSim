@@ -6,11 +6,14 @@ from pathlib import Path
 
 from radical.asyncflow import WorkflowEngine
 
-from ddsim.util import load_config
+from ddsim.util import add_resume_argument, cancel_on_sigterm, load_config
 from workflows.miniapps_workflow.miniapps_workflow import MiniAppsWorkflow
 
 
-async def run_miniapps(config_file: str) -> None:
+async def run_miniapps(config_file: str, resume: bool = False) -> None:
+    # SIGTERM (scancel, time limit) stops the run cleanly and writes the
+    # checkpoint; continue it with --resume.
+    cancel_on_sigterm()
     cfg = load_config(config_file)
     workflow_class = MiniAppsWorkflow
     backend = os.environ.get("DDSIM_BACKEND", "dragon")
@@ -55,6 +58,7 @@ async def run_miniapps(config_file: str) -> None:
             asyncflow=asyncflow,
             telemetry=telemetry,
             home_dir=str(home_dir),
+            resume=resume,
         )
         for i in range(num_replicas)
     ]
@@ -104,6 +108,7 @@ if __name__ == "__main__":
         help="Path to workflow configuration file",
     )
 
+    add_resume_argument(parser)
     args = parser.parse_args()
 
-    asyncio.run(run_miniapps(args.config_file))
+    asyncio.run(run_miniapps(args.config_file, resume=args.resume))

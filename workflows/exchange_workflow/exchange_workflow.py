@@ -55,6 +55,7 @@ run_in_executor), so it does not need the workflow engine at all.
 from __future__ import annotations
 
 import asyncio
+import shutil
 from pathlib import Path
 
 from exchange import run_exchange
@@ -64,9 +65,26 @@ from simulation import run_simulation
 from ddsim.ddsim_manager import DDSimManager
 
 
+def _ckpt_name(rid: int) -> str:
+    # Same name as simulation._checkpoint_path / exchange._checkpoint_path.
+    return f"checkpoint_{rid:04d}.chk"
+
+
 class ExchangeWorkflow(DDSimManager):
+    """Replica exchange MD.
+
+    Checkpoint and restart
+    ──────────────────────
+    After every exchange the replica checkpoints (post-swap) are copied to
+    ``work_dir/restart/cycle_NNNN/`` and ``ddsim_checkpoint.json`` records
+    ``next_cycle``.  The copy is needed because replicas overwrite
+    ``checkpoint_RRRR.chk`` during the next window, so the live files are
+    not a consistent set when the run is killed.  With ``resume=True`` the
+    copy is put back and the run continues at ``next_cycle``.
+    """
+
     def __init__(self, *args, **kwargs):
-        super().__init__()
+        super().__init__(resume=kwargs.get("resume", False))
 
         self.flow = kwargs.get("asyncflow")
         if self.flow is None:
@@ -102,6 +120,9 @@ class ExchangeWorkflow(DDSimManager):
 
         # ── Parameters ─────────────────────────────────────────────────────────
         self.start_cycle = self.config.get("start_cycle", 0)
+        self._next_cycle = self.start_cycle
+        self.restart_dir = self.work_dir / "restart"
+        self.checkpoint_file = self.work_dir / "ddsim_checkpoint.json"
         self.max_equil_steps = self.config.get("max_equil_steps", 1_000_000)
         self.production_steps = self.config.get("production_steps", 2_000)
         self.max_exchange_cycles = self.config.get("max_exchange_cycles", 50)
@@ -111,6 +132,10 @@ class ExchangeWorkflow(DDSimManager):
         # resume_events[rid] — set by exchange loop to release replica
         num_replicas = len(gro_files)
         self.signals = ReplicaSignalSet(self.work_dir, num_replicas)
+
+        # Must run before register_tasks(): the task captures start_cycle.
+        if self.resume:
+            self.load_checkpoint()
         self.ready_events = self.signals.ready
         self.resume_events = self.signals.resume
         # self.ready_events  : List[asyncio.Event] = [
@@ -175,6 +200,67 @@ class ExchangeWorkflow(DDSimManager):
         self.simulation = md_simulation
 
     # ──────────────────────────────────────────────────────────────────────────
+    # Checkpoint / restart
+    # ──────────────────────────────────────────────────────────────────────────
+
+    def _restart_copy_dir(self, cycle: int) -> Path:
+        return self.restart_dir / f"cycle_{cycle:04d}"
+
+    def _save_restart_copy(self, next_cycle: int) -> None:
+        """Copy the post-exchange checkpoints and record next_cycle.
+
+        Called after run_exchange() and before replicas are released, so no
+        replica is writing its checkpoint while the copy is made.
+        """
+        dest = self._restart_copy_dir(next_cycle)
+        tmp = dest.with_name(dest.name + ".tmp")
+        shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir(parents=True)
+        for rid in self.replica_gro:
+            shutil.copy2(self.work_dir / _ckpt_name(rid), tmp / _ckpt_name(rid))
+        shutil.rmtree(dest, ignore_errors=True)
+        tmp.rename(dest)
+
+        self._next_cycle = next_cycle
+        self.save_checkpoint()
+
+        # Only the newest copy is needed.
+        for old in self.restart_dir.glob("cycle_*"):
+            if old != dest:
+                shutil.rmtree(old, ignore_errors=True)
+
+    def checkpoint_state(self) -> dict:
+        return {"next_cycle": self._next_cycle}
+
+    def restore_checkpoint_state(self, state: dict) -> None:
+        next_cycle = int(state.get("next_cycle", self.start_cycle))
+        if next_cycle > 0:
+            src = self._restart_copy_dir(next_cycle)
+            missing = [
+                rid for rid in self.replica_gro if not (src / _ckpt_name(rid)).exists()
+            ]
+            if missing:
+                raise FileNotFoundError(
+                    f"Restart copy {src} has no checkpoint for replica(s) {missing}"
+                )
+            for rid in self.replica_gro:
+                shutil.copy2(src / _ckpt_name(rid), self.work_dir / _ckpt_name(rid))
+        # Signals left by the stopped run for cycles that will run again would
+        # let the exchange (or a replica) go ahead too early.
+        for sig in self.work_dir.glob("*.signal"):
+            try:
+                cycle = int(sig.stem.rsplit("_", 1)[-1])
+            except ValueError:
+                continue
+            if cycle >= next_cycle:
+                sig.unlink(missing_ok=True)
+        self.start_cycle = next_cycle
+        self._next_cycle = next_cycle
+        self.logger.info(
+            f"Resuming replica exchange at cycle {next_cycle}", component="exchange"
+        )
+
+    # ──────────────────────────────────────────────────────────────────────────
     # Exchange loop  —  plain async method, NOT a @flow.function_task
     # ──────────────────────────────────────────────────────────────────────────
 
@@ -229,6 +315,10 @@ class ExchangeWorkflow(DDSimManager):
 
             # ADD DEBUG: print after executor call
             print(f"[DEBUG] run_exchange completed for cycle {cycle}", flush=True)
+
+            # Replicas are still waiting, so the checkpoints are a consistent
+            # post-exchange set: keep a copy for --resume.
+            self._save_restart_copy(cycle + 1)
             # ── Clear ready_events BEFORE setting resume_events ────────────────
             # A fast replica could finish its next window and call
             # ready_events[rid].set() before we clear it here.
@@ -296,6 +386,12 @@ class ExchangeWorkflow(DDSimManager):
           3. Launch _run_exchange_loop() as a plain asyncio.create_task().
           4. Poll finalize_results() every second until done.
         """
+        if self.run_finished:
+            self.logger.info(
+                "Checkpoint says this run already finished — nothing to do",
+                component=self.name,
+            )
+            return
         self.logger.separator("DDSim MANAGER STARTING")
         await self.init_sim_queue()
 
@@ -334,6 +430,9 @@ class ExchangeWorkflow(DDSimManager):
                 await asyncio.gather(
                     *self.registered_sims.values(), return_exceptions=True
                 )
+
+            self.run_finished = not self.run_workflow
+            self.save_checkpoint()
 
         self.logger.separator("DDSim MANAGER FINISHED")
 

@@ -38,7 +38,10 @@ class DummyWorkflow(DDSimManager):
         # Callback injected by AsyncCampaignManager to unblock dependent workflows.
         self._on_ready = kwargs.get("on_ready", None)
 
-        super().__init__(name=kwargs.get("name", "dummy_workflow"))
+        super().__init__(
+            name=kwargs.get("name", "dummy_workflow"),
+            resume=kwargs.get("resume", False),
+        )
 
         self.debug = cfg.get("debug", False)
         self.flow = kwargs.get("asyncflow", None)
@@ -50,7 +53,10 @@ class DummyWorkflow(DDSimManager):
             kwargs.get("home_dir", cfg.get("home_dir", Path.home() / "Dummy"))
         )
         self.home_dir = self._ensure_dir(_home_base / self.name)
-        self._clean_dir(self.home_dir)  # ❗Careful: deletes everything in home_dir!
+        self.checkpoint_file = self.home_dir / "ddsim_checkpoint.json"
+        # A resumed run keeps the previous run's folder; a fresh run wipes it.
+        if not (self.resume and self.checkpoint_exists()):
+            self._clean_dir(self.home_dir)  # ❗Careful: deletes everything!
 
         self.sim_output_dir = self._ensure_dir(self.home_dir / "sim_output")
         self.sim_inputs_dir = self._ensure_dir(self.home_dir / "sim_input")
@@ -115,7 +121,12 @@ class DummyWorkflow(DDSimManager):
 
         self.register_tasks()
         self.sim_inputs = {}
-        self._generate_sim_inputs(self.sim_inputs_dir, self.num_inputs)
+        # Load the checkpoint now so a resumed run keeps its sim inputs.
+        if self.resume:
+            self.load_checkpoint()
+        self._generate_sim_inputs(
+            self.sim_inputs_dir, self.num_inputs, overwrite=not self.resumed
+        )
 
     # --------------------------------------------------------------------------
     async def _signal_ready(self) -> None:
@@ -143,14 +154,18 @@ class DummyWorkflow(DDSimManager):
 
     # --------------------------------------------------------------------------
     @staticmethod
-    def _generate_sim_inputs(sim_inputs_dir, num_inputs: int = 5):
+    def _generate_sim_inputs(sim_inputs_dir, num_inputs: int = 5, overwrite=True):
         """
         Generate dummy input `.npz` files for simulations.
+
+        With overwrite=False, files that already exist are kept (resumed run).
         """
         sim_inputs_path = Path(sim_inputs_dir)
         sim_inputs_path.mkdir(parents=True, exist_ok=True)
         for i in range(num_inputs):
             file_path = sim_inputs_path / f"config_{i}.npz"
+            if not overwrite and file_path.exists():
+                continue
             x = np.random.rand(100, 1)
             np.savez(file_path, X=x)
 
@@ -281,7 +296,10 @@ class DummyWorkflow(DDSimManager):
     async def init_sim_queue(self) -> None:
         """Generate sim inputs (in a thread) then queue them for submission."""
         await asyncio.to_thread(
-            self._generate_sim_inputs, self.sim_inputs_dir, self.num_inputs
+            self._generate_sim_inputs,
+            self.sim_inputs_dir,
+            self.num_inputs,
+            not self.resumed,
         )
         filenames = await asyncio.to_thread(lambda: list(self.sim_inputs_dir.iterdir()))
         for sim_idx, filename in enumerate(filenames):
@@ -521,8 +539,32 @@ class DummyWorkflow(DDSimManager):
                 )
 
     # --------------------------------------------------------------------------
+    def checkpoint_state(self) -> dict:
+        # _data_ready_signaled is left out on purpose: after a restart the
+        # downstream workflows are new, so finalize_results signals again.
+        return {
+            "iteration": self.iteration,
+            "retrain_model": self.retrain_model,
+            "training_cores": self.training_cores,
+        }
+
+    def restore_checkpoint_state(self, state: dict) -> None:
+        self.iteration = int(state.get("iteration", 0))
+        self.retrain_model = bool(state.get("retrain_model", self.retrain_model))
+        # Training may have stopped and handed its cores to the sims.
+        self.training_cores = int(state.get("training_cores", self.training_cores))
+        self.sim_batch_size = self.max_sim_batch + self.training_cores
+
+    # --------------------------------------------------------------------------
     async def close(self):
         # Temporary cleanup to test campaign manager and aid Disk quota exceeded.
+        # An unfinished run keeps its folder (and checkpoint) for --resume.
+        if not self.run_finished:
+            self.logger.info(
+                f"Run not finished — keeping {self.home_dir} for --resume",
+                component=self.name,
+            )
+            return
         if self.home_dir.exists():
             shutil.rmtree(self.home_dir, ignore_errors=True)
             self.logger.info(

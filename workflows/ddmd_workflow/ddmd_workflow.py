@@ -32,7 +32,9 @@ class DDMdWorkflow(DDSimManager):
     """
 
     def __init__(self, *args, **kwargs):
-        super().__init__(name=kwargs.get("name", "ddsim"))
+        super().__init__(
+            name=kwargs.get("name", "ddsim"), resume=kwargs.get("resume", False)
+        )
 
         # Callback injected by the campaign wrapper to signal downstream workflows.
         # Called once per completed iteration — the CM decides how many dependent
@@ -107,6 +109,10 @@ class DDMdWorkflow(DDSimManager):
         self.sim_inputs = {}
         self.train_models = []
 
+        self.checkpoint_file = (
+            Path(self.experiment_config.experiment_directory) / "ddsim_checkpoint.json"
+        )
+
     # --------------------------------------------------------------------------
     async def _signal_ready(self) -> None:
         """Signal the CM that this workflow has produced enough data."""
@@ -171,7 +177,9 @@ class DDMdWorkflow(DDSimManager):
         for sim_idx in range(self.num_sims):
             next_file = next(filenames)
             await self.sim_task_queue.put({"sim_idx": sim_idx})
-            self.sim_inputs[sim_idx] = next_file
+            # After the first stage, sims start from the previous stage's
+            # restart files (pdb_file=None) — also when a run is resumed.
+            self.sim_inputs[sim_idx] = next_file if self.stage_idx == 0 else None
 
     # --------------------------------------------------------------------------
     def stop_simulation(self, *args, **kwargs):
@@ -376,6 +384,14 @@ class DDMdWorkflow(DDSimManager):
     # --------------------------------------------------------------------------
     async def post_process_sim(self, sim_idx):
         del self.sim_inputs[sim_idx]
+
+    # --------------------------------------------------------------------------
+    def checkpoint_state(self) -> dict:
+        return {"stage_idx": self.stage_idx, "iteration": self.iteration}
+
+    def restore_checkpoint_state(self, state: dict) -> None:
+        self.stage_idx = int(state.get("stage_idx", 0))
+        self.iteration = int(state.get("iteration", 0))
 
     # --------------------------------------------------------------------------
     async def close(self):

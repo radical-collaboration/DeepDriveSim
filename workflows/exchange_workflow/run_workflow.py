@@ -5,11 +5,14 @@ import os
 
 from radical.asyncflow import WorkflowEngine
 
-from ddsim.util import load_config
+from ddsim.util import add_resume_argument, cancel_on_sigterm, load_config
 from workflows.exchange_workflow.exchange_workflow import ExchangeWorkflow
 
 
-async def run_exchange(config_file: str) -> None:
+async def run_exchange(config_file: str, resume: bool = False) -> None:
+    # SIGTERM (scancel, time limit) stops the run cleanly and writes the
+    # checkpoint; continue it with --resume.
+    cancel_on_sigterm()
     cfg = load_config(config_file)
     backend = os.environ.get("DDSIM_BACKEND", "dragon")
 
@@ -43,6 +46,7 @@ async def run_exchange(config_file: str) -> None:
     workflow = ExchangeWorkflow(
         config=cfg,
         asyncflow=asyncflow,
+        resume=resume,
     )
 
     try:
@@ -78,6 +82,7 @@ if __name__ == "__main__":
         help="Path to workflow config file (default: config.yaml next to this script)",
     )
 
+    add_resume_argument(parser)
     args = parser.parse_args()
 
-    asyncio.run(run_exchange(args.config_file))
+    asyncio.run(run_exchange(args.config_file, resume=args.resume))
