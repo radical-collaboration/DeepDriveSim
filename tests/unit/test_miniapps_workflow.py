@@ -8,9 +8,7 @@ These tests verify:
   - check_train_status polls until the expected HDF5 file appears.
 """
 
-import asyncio
 import shutil
-from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -123,6 +121,16 @@ class TestTrainingCmd:
         cmd = workflow._training_cmd()
         assert "training.py" in cmd
 
+    def test_model_dir_differs_from_sim_output_dir(self, workflow):
+        """Regression: training must write to model_dir, not sim_output_dir."""
+        cmd = workflow._training_cmd()
+        assert f"--model_dir {workflow.model_dir}" in cmd
+        assert str(workflow.model_dir) != str(workflow.sim_output_dir)
+
+    def test_training_and_prediction_use_different_dirs(self, workflow):
+        """Training and inference must write to separate dirs (no overwrites)."""
+        assert str(workflow.model_dir) != str(workflow.prediction_dir)
+
 
 # ---------------------------------------------------------------------------
 # Group 3: _prediction_cmd
@@ -147,6 +155,12 @@ class TestPredictionCmd:
     def test_contains_agent_script(self, workflow):
         assert "agent.py" in workflow._prediction_cmd()
 
+    def test_prediction_dir_differs_from_sim_output_dir(self, workflow):
+        """Regression: prediction must write to prediction_dir, not sim_output_dir."""
+        cmd = workflow._prediction_cmd()
+        assert f"--model_dir {workflow.prediction_dir}" in cmd
+        assert str(workflow.prediction_dir) != str(workflow.sim_output_dir)
+
     def test_num_mult_uses_num_mult_not_num_epochs(self, workflow):
         """Regression: num_mult was read from num_epochs due to copy-paste error."""
         assert f"--num_mult {workflow.num_mult}" in workflow._prediction_cmd()
@@ -154,8 +168,6 @@ class TestPredictionCmd:
 
     def test_num_mult_default_is_one_when_not_in_config(self, tmp_path):
         """When num_mult is absent from config, it defaults to 1, not num_epochs."""
-        from unittest.mock import MagicMock
-
         from workflows.miniapps_workflow.miniapps_workflow import MiniAppsWorkflow
 
         cfg = {"num_epochs": 100}  # num_mult intentionally absent
@@ -186,73 +198,51 @@ class TestSelectionCmd:
 
 
 # ---------------------------------------------------------------------------
-# Group 5: check_train_status — polls until HDF5 file appears
+# Group 5: check_train_status — fires after train_every_n_sims new completions
 # ---------------------------------------------------------------------------
 
 
 class TestCheckTrainStatus:
     @pytest.mark.asyncio
-    async def test_returns_true_when_file_present(self, workflow):
-        """check_train_status should return True once the expected file exists."""
-        # iteration=0, next_iter=1 → file: phase0/ckpt/data_0_1.h5
-        ckpt_dir = Path(workflow.sim_output_dir) / "phase0" / "ckpt"
-        ckpt_dir.mkdir(parents=True, exist_ok=True)
-        (ckpt_dir / "data_0_1.h5").touch()
+    async def test_returns_false_below_threshold(self, workflow):
+        """Below train_every_n_sims new completions → False."""
+        workflow.completed_sims = [0]  # 1 new, threshold is 3
+        # Keep a fake running sim so the "nothing left" safety exit doesn't fire.
+        workflow.registered_sims = {"sim_0": MagicMock()}
+        result = await workflow.check_train_status()
+        assert result is False
 
+    @pytest.mark.asyncio
+    async def test_returns_true_at_threshold(self, workflow):
+        """Exactly train_every_n_sims new completions → True."""
+        workflow.completed_sims = list(range(workflow.train_every_n_sims))
         result = await workflow.check_train_status()
         assert result is True
 
     @pytest.mark.asyncio
-    async def test_waits_until_file_appears(self, workflow):
-        """check_train_status should block until the file appears."""
-        ckpt_dir = Path(workflow.sim_output_dir) / "phase0" / "ckpt"
-        ckpt_dir.mkdir(parents=True, exist_ok=True)
-        target = ckpt_dir / "data_0_1.h5"
-
-        async def _create_file_after_delay():
-            await asyncio.sleep(0.05)
-            target.touch()
-
-        creator = asyncio.create_task(_create_file_after_delay())
-        with patch(
-            "workflows.miniapps_workflow.miniapps_workflow.asyncio.sleep",
-            new_callable=AsyncMock,
-        ):
-            result = await asyncio.wait_for(
-                asyncio.gather(workflow.check_train_status(), creator),
-                timeout=2.0,
-            )
-        assert result[0] is True
+    async def test_false_again_after_training_run(self, workflow):
+        """After training snapshots the count, check_train_status returns False
+        until another batch of train_every_n_sims sims complete."""
+        workflow.completed_sims = list(range(workflow.train_every_n_sims))
+        workflow.registered_sims = {"sim_0": MagicMock()}
+        assert await workflow.check_train_status() is True
+        # Snapshot what train_model() would do (avoids awaiting real tasks).
+        workflow._sims_at_last_train = len(workflow.completed_sims)
+        # No new sims yet → False
+        assert await workflow.check_train_status() is False
+        # Add enough new sims → True again
+        workflow.completed_sims = list(range(workflow.train_every_n_sims * 2))
+        assert await workflow.check_train_status() is True
 
     @pytest.mark.asyncio
-    async def test_checks_correct_file_for_iteration(self, workflow):
-        """File checked must match self.iteration + 1."""
-        workflow.iteration = 2  # next_iter = 3 → data_0_3.h5
-        ckpt_dir = Path(workflow.sim_output_dir) / "phase0" / "ckpt"
-        ckpt_dir.mkdir(parents=True, exist_ok=True)
-
-        # Wrong file (iter 1) — should NOT satisfy
-        wrong = ckpt_dir / "data_0_1.h5"
-        wrong.touch()
-
-        # Correct file
-        correct = ckpt_dir / "data_0_3.h5"
-
-        async def _create_correct():
-            await asyncio.sleep(0.02)
-            correct.touch()
-
-        creator = asyncio.create_task(_create_correct())
-        with patch(
-            "workflows.miniapps_workflow.miniapps_workflow.asyncio.sleep",
-            new_callable=AsyncMock,
-        ):
-            result = await asyncio.wait_for(
-                asyncio.gather(workflow.check_train_status(), creator),
-                timeout=2.0,
-            )
-        assert result[0] is True
-        assert correct.exists()
+    async def test_returns_true_when_nothing_running_or_queued(self, workflow):
+        """Safety: if no sims are running and the queue is empty, return True
+        so the workflow does not wait forever when sims have all failed."""
+        workflow.completed_sims = []
+        workflow.registered_sims = {}
+        # Queue is empty by default in fixture
+        result = await workflow.check_train_status()
+        assert result is True
 
 
 # ---------------------------------------------------------------------------
@@ -284,14 +274,14 @@ class TestInitSimQueue:
 class TestFinalizeResults:
     @pytest.mark.asyncio
     async def test_stops_workflow_when_all_sims_done(self, workflow):
-        workflow.completed_sims = list(range(workflow.total_num_sim))
+        workflow.completed_sims = set(range(workflow.total_num_sim))
         await workflow.finalize_results()
         assert workflow.run_workflow is False
         assert workflow.shutting_down.is_set()
 
     @pytest.mark.asyncio
     async def test_does_not_stop_when_sims_incomplete(self, workflow):
-        workflow.completed_sims = [0, 1]
+        workflow.completed_sims = {0, 1}
         workflow.run_workflow = True
         await workflow.finalize_results()
         assert workflow.run_workflow is True
@@ -390,3 +380,71 @@ class TestPredictionAndSelection:
         await workflow.train_model()
 
         assert not workflow.sim_task_queue.empty()
+
+
+# ---------------------------------------------------------------------------
+# Group 9: Dragon descriptor — register_tasks() with engine: dragon
+# ---------------------------------------------------------------------------
+
+
+class TestDragonDescriptors:
+    """
+    Verify that register_tasks() builds correct process_template descriptors
+    for the Dragon backend without requiring a real Dragon installation.
+    """
+
+    def _make_dragon_workflow(self, tmp_home, gpus_per_node=4, gpu_id=0):
+        from workflows.miniapps_workflow.miniapps_workflow import MiniAppsWorkflow
+
+        mock_policy_cls = MagicMock()
+        mock_policy_cls.side_effect = lambda **kw: {
+            "gpu_affinity": kw.get("gpu_affinity")
+        }
+
+        with patch.dict(
+            "sys.modules",
+            {
+                "dragon": MagicMock(),
+                "dragon.infrastructure": MagicMock(),
+                "dragon.infrastructure.policy": MagicMock(Policy=mock_policy_cls),
+            },
+        ):
+            wf = MiniAppsWorkflow(
+                config={
+                    "engine": "dragon",
+                    "gpus_per_node": gpus_per_node,
+                    "gpu_id": gpu_id,
+                },
+                asyncflow=MagicMock(),
+                home_dir=str(tmp_home),
+            )
+        return wf, mock_policy_cls
+
+    def test_training_uses_gpu_id(self, tmp_home):
+        wf, policy_cls = self._make_dragon_workflow(tmp_home, gpus_per_node=4, gpu_id=1)
+        affinities = [
+            c.kwargs["gpu_affinity"]
+            for c in policy_cls.call_args_list
+            if c.kwargs.get("gpu_affinity")
+        ]
+        assert any(1 in a for a in affinities), "training/inference pinned to gpu_id=1"
+
+    def test_sim_excludes_gpu_id(self, tmp_home):
+        wf, policy_cls = self._make_dragon_workflow(tmp_home, gpus_per_node=4, gpu_id=0)
+        sim_affinity_calls = [
+            c.kwargs["gpu_affinity"]
+            for c in policy_cls.call_args_list
+            if c.kwargs.get("gpu_affinity") and 0 not in c.kwargs["gpu_affinity"]
+        ]
+        assert sim_affinity_calls, "simulations should use GPUs other than gpu_id"
+        assert 0 not in sim_affinity_calls[0]
+
+    def test_single_gpu_node_sim_gets_no_affinity(self, tmp_home):
+        """gpus_per_node=1 leaves no GPU for sims; Policy() called with no args."""
+        wf, policy_cls = self._make_dragon_workflow(tmp_home, gpus_per_node=1, gpu_id=0)
+        no_affinity_calls = [
+            c for c in policy_cls.call_args_list if not c.kwargs.get("gpu_affinity")
+        ]
+        assert no_affinity_calls, (
+            "sim descriptor should use Policy() with no gpu_affinity"
+        )
