@@ -123,6 +123,16 @@ class TestTrainingCmd:
         cmd = workflow._training_cmd()
         assert "training.py" in cmd
 
+    def test_model_dir_differs_from_sim_output_dir(self, workflow):
+        """Regression: training must write to model_dir, not sim_output_dir."""
+        cmd = workflow._training_cmd()
+        assert f"--model_dir {workflow.model_dir}" in cmd
+        assert str(workflow.model_dir) != str(workflow.sim_output_dir)
+
+    def test_training_and_prediction_use_different_dirs(self, workflow):
+        """Training and inference must write to separate dirs (no overwrites)."""
+        assert str(workflow.model_dir) != str(workflow.prediction_dir)
+
 
 # ---------------------------------------------------------------------------
 # Group 3: _prediction_cmd
@@ -146,6 +156,26 @@ class TestPredictionCmd:
 
     def test_contains_agent_script(self, workflow):
         assert "agent.py" in workflow._prediction_cmd()
+
+    def test_prediction_dir_differs_from_sim_output_dir(self, workflow):
+        """Regression: prediction must write to prediction_dir, not sim_output_dir."""
+        cmd = workflow._prediction_cmd()
+        assert f"--model_dir {workflow.prediction_dir}" in cmd
+        assert str(workflow.prediction_dir) != str(workflow.sim_output_dir)
+
+    def test_num_mult_uses_num_mult_not_num_epochs(self, workflow):
+        """Regression: num_mult was read from num_epochs due to copy-paste error."""
+        assert f"--num_mult {workflow.num_mult}" in workflow._prediction_cmd()
+        assert f"--num_mult {workflow.num_epochs}" not in workflow._prediction_cmd()
+
+    def test_num_mult_default_is_one_when_not_in_config(self, tmp_path):
+        """When num_mult is absent from config, it defaults to 1, not num_epochs."""
+        from workflows.miniapps_workflow.miniapps_workflow import MiniAppsWorkflow
+
+        cfg = {"num_epochs": 100}  # num_mult intentionally absent
+        w = MiniAppsWorkflow(config=cfg, asyncflow=MagicMock(), home_dir=str(tmp_path))
+        assert w.num_mult == 1
+        assert "--num_mult 1" in w._prediction_cmd()
 
 
 # ---------------------------------------------------------------------------
@@ -268,14 +298,14 @@ class TestInitSimQueue:
 class TestFinalizeResults:
     @pytest.mark.asyncio
     async def test_stops_workflow_when_all_sims_done(self, workflow):
-        workflow.completed_sims = list(range(workflow.total_num_sim))
+        workflow.completed_sims = set(range(workflow.total_num_sim))
         await workflow.finalize_results()
         assert workflow.run_workflow is False
         assert workflow.shutting_down.is_set()
 
     @pytest.mark.asyncio
     async def test_does_not_stop_when_sims_incomplete(self, workflow):
-        workflow.completed_sims = [0, 1]
+        workflow.completed_sims = {0, 1}
         workflow.run_workflow = True
         await workflow.finalize_results()
         assert workflow.run_workflow is True
@@ -295,3 +325,70 @@ class TestFinalizeResults:
         await workflow.finalize_results()
         assert workflow.run_workflow is False
         assert workflow.shutting_down.is_set()
+
+# ---------------------------------------------------------------------------
+# Group 8: Dragon descriptor — register_tasks() with engine: dragon
+# ---------------------------------------------------------------------------
+
+
+class TestDragonDescriptors:
+    """
+    Verify that register_tasks() builds correct process_template descriptors
+    for the Dragon backend without requiring a real Dragon installation.
+    """
+
+    def _make_dragon_workflow(self, tmp_home, gpus_per_node=4, gpu_id=0):
+        from workflows.miniapps_workflow.miniapps_workflow import MiniAppsWorkflow
+
+        mock_policy_cls = MagicMock()
+        mock_policy_cls.side_effect = lambda **kw: {
+            "gpu_affinity": kw.get("gpu_affinity")
+        }
+
+        with patch.dict(
+            "sys.modules",
+            {
+                "dragon": MagicMock(),
+                "dragon.infrastructure": MagicMock(),
+                "dragon.infrastructure.policy": MagicMock(Policy=mock_policy_cls),
+            },
+        ):
+            wf = MiniAppsWorkflow(
+                config={
+                    "engine": "dragon",
+                    "gpus_per_node": gpus_per_node,
+                    "gpu_id": gpu_id,
+                },
+                asyncflow=MagicMock(),
+                home_dir=str(tmp_home),
+            )
+        return wf, mock_policy_cls
+
+    def test_training_uses_gpu_id(self, tmp_home):
+        wf, policy_cls = self._make_dragon_workflow(tmp_home, gpus_per_node=4, gpu_id=1)
+        affinities = [
+            c.kwargs["gpu_affinity"]
+            for c in policy_cls.call_args_list
+            if c.kwargs.get("gpu_affinity")
+        ]
+        assert any(1 in a for a in affinities), "training/inference pinned to gpu_id=1"
+
+    def test_sim_excludes_gpu_id(self, tmp_home):
+        wf, policy_cls = self._make_dragon_workflow(tmp_home, gpus_per_node=4, gpu_id=0)
+        sim_affinity_calls = [
+            c.kwargs["gpu_affinity"]
+            for c in policy_cls.call_args_list
+            if c.kwargs.get("gpu_affinity") and 0 not in c.kwargs["gpu_affinity"]
+        ]
+        assert sim_affinity_calls, "simulations should use GPUs other than gpu_id"
+        assert 0 not in sim_affinity_calls[0]
+
+    def test_single_gpu_node_sim_gets_no_affinity(self, tmp_home):
+        """gpus_per_node=1 leaves no GPU for sims; Policy() called with no args."""
+        wf, policy_cls = self._make_dragon_workflow(tmp_home, gpus_per_node=1, gpu_id=0)
+        no_affinity_calls = [
+            c for c in policy_cls.call_args_list if not c.kwargs.get("gpu_affinity")
+        ]
+        assert no_affinity_calls, (
+            "sim descriptor should use Policy() with no gpu_affinity"
+        )

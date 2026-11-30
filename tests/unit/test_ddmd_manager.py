@@ -273,3 +273,133 @@ class TestSimulationQueueEdgeCases:
 
         assert len(manager.registered_sims) == 2
         assert manager.sim_task_queue.empty()
+
+
+# ---------------------------
+# Group 7: Issue-20 — confirmed-cancel race
+# ---------------------------
+class TestCompletedSimsNoDuplicates:
+    """
+    Regression tests for the confirmed-cancel fix (issue_20).
+
+    The race: AsyncFlow's cancel() can return True but the task finishes
+    normally anyway, so _on_sim_done fires with task.cancelled()==False.
+    completed_sims must be updated only once the cancel is confirmed in
+    _on_sim_done, never pre-added in cancel_sims().
+    """
+
+    @pytest.mark.asyncio
+    async def test_cancel_counts_sim_once_on_confirmed_cancel(self):
+        """
+        cancel_sims marks _perm_cancelled; _on_sim_done counts it in
+        completed_sims only when task.cancelled() is True.
+        """
+        manager = make_manager()
+        manager.sim_predictions = {0: 0.0}
+
+        async def _cancellable():
+            await asyncio.sleep(10)
+
+        loop = asyncio.get_event_loop()
+        task = loop.create_task(_cancellable())
+        task.add_done_callback(lambda t: manager._on_sim_done(t, 0))
+        manager.registered_sims[0] = task
+
+        await manager.cancel_sims()
+        await asyncio.sleep(0)
+
+        assert 0 in manager.completed_sims
+        assert len(manager.completed_sims) == 1
+        assert 0 not in manager._perm_cancelled
+
+    @pytest.mark.asyncio
+    async def test_finish_before_cancel_still_counts_once(self):
+        """
+        If a task finishes before cancel() takes effect, _on_sim_done fires
+        with task.cancelled()==False.  The sim must still be counted exactly
+        once in completed_sims and _perm_cancelled must be cleaned up.
+        """
+        manager = make_manager()
+        manager.sim_predictions = {0: 0.0}
+
+        done_task = make_done_task()
+        await asyncio.sleep(0)
+        assert done_task.done() and not done_task.cancelled()
+
+        done_task.add_done_callback(lambda t: manager._on_sim_done(t, 0))
+        manager.registered_sims[0] = done_task
+
+        await manager.cancel_sims()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+
+        assert 0 in manager.completed_sims
+        assert len(manager.completed_sims) == 1
+        assert 0 not in manager._perm_cancelled
+
+
+# ---------------------------
+# Group 8: _free_resources_for_training timing fix (issue_21)
+# ---------------------------
+class TestFreeResourcesForTraining:
+    """
+    Regression tests for the _free_resources_for_training timing bug.
+
+    Old behaviour: called before any sim was registered → registered_sims
+    empty → 0 tasks cancelled but sim_batch_size still decremented by
+    training_cores, losing one slot for the entire run.
+
+    Fixed behaviour: called only after monitor_training_data() resolves
+    (sims are running); sim_batch_size decremented only by the number of
+    tasks actually cancelled.
+    """
+
+    @pytest.mark.asyncio
+    async def test_does_not_decrement_when_no_sims_running(self):
+        """Old code decremented sim_batch_size even with empty registered_sims."""
+        manager = make_manager()
+        initial = manager.sim_batch_size
+
+        await manager._free_resources_for_training()
+
+        assert manager.sim_batch_size == initial
+
+    @pytest.mark.asyncio
+    async def test_decrements_by_actual_cancelled_count(self):
+        """Slot count drops by tasks actually cancelled, not by training_cores."""
+        manager = make_manager(training_cores=2)
+        initial = manager.sim_batch_size
+
+        for i in range(2):
+            task = asyncio.create_task(asyncio.sleep(60))
+            task.add_done_callback(lambda t, idx=i: manager._on_sim_done(t, idx))
+            manager.registered_sims[i] = task
+
+        await manager._free_resources_for_training()
+
+        assert manager.sim_batch_size == initial - 2
+        assert manager.free_resources_for_train is False
+
+    @pytest.mark.asyncio
+    async def test_decrements_only_for_running_tasks(self):
+        """If fewer sims are running than training_cores, only running ones count."""
+        manager = make_manager(training_cores=3)
+        initial = manager.sim_batch_size
+
+        task = asyncio.create_task(asyncio.sleep(60))
+        task.add_done_callback(lambda t: manager._on_sim_done(t, 0))
+        manager.registered_sims[0] = task
+
+        await manager._free_resources_for_training()
+
+        assert manager.sim_batch_size == initial - 1
+
+    @pytest.mark.asyncio
+    async def test_clears_free_resources_flag(self):
+        """Flag is always cleared regardless of how many sims were cancelled."""
+        manager = make_manager()
+        manager.free_resources_for_train = True
+
+        await manager._free_resources_for_training()
+
+        assert manager.free_resources_for_train is False
