@@ -120,8 +120,13 @@ def get_intrinsic_score(
 ) -> Tuple["npt.ArrayLike", "npt.ArrayLike"]:
 
     if cfg.intrinsic_score == "lof":
-        # Dragon patches multiprocessing.Pool and breaks ThreadPool MRO when
-        # sklearn uses joblib threads; force n_jobs=1 on Dragon only.
+        # Under Dragon, multiprocessing's Pool is Dragon's (dragon.mpbridge.pool,
+        # https://dragonhpc.github.io/dragon/doc/_build/html/ref/mpbridge/dragon.mpbridge.pool.html),
+        # so the ThreadPool joblib starts for n_jobs != 1 fails on Python 3.13 with
+        #   TypeError: super(type, obj): obj (instance of ThreadPool) is not an
+        #   instance or subtype of type (DragonPool).
+        # Use one job on Dragon.  run_workflow.py sets DDSIM_BACKEND to the backend
+        # in use, so this also holds when Dragon is the default (variable unset).
         _n_jobs = (
             1
             if os.environ.get("DDSIM_BACKEND") == "dragon"
