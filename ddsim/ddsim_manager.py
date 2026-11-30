@@ -337,7 +337,10 @@ class DDSimManager:
                     component=f"{workflow.name}-finalize",
                 )
                 submit_task.cancel()
-                await asyncio.gather(submit_task, return_exceptions=True)
+                try:
+                    await submit_task
+                except (asyncio.CancelledError, Exception):
+                    pass
 
                 if workflow.registered_sims:
                     for task in list(workflow.registered_sims.values()):
