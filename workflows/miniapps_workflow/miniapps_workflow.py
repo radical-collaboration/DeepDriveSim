@@ -242,11 +242,8 @@ class MiniAppsWorkflow(DDSimManager):
 
         # ── Selection ─────────────────────────────────────────────────────────
         if self.engine == "dragon":
-            _sel_desc = {
-                "process_templates": [[1]],
-                "cores_per_rank": 1,
-                "gpus_per_rank": 0,
-            }
+            # One process, no GPU (as #36 does for the other tasks).
+            _sel_desc = {"process_template": {"policy": Policy()}}
         else:
             _sel_desc = {"cpus": 1}
 

@@ -294,6 +294,9 @@ class DDSimManager:
                     if wm:
                         await wm
                         wm = None
+                        # Sims are running now: free slots for training (#30).
+                        if workflow.free_resources_for_train:
+                            await workflow._free_resources_for_training()
                         if workflow.debug:
                             workflow.logger.task_started(
                                 "Model Training", component=f"{workflow.name}-train"

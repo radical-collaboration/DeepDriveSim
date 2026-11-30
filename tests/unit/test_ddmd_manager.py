@@ -438,3 +438,32 @@ class TestFreeResourcesForTraining:
         await manager._free_resources_for_training()
 
         assert manager.free_resources_for_train is False
+
+    @pytest.mark.asyncio
+    async def test_start_loop_frees_resources_after_training_data_is_ready(self):
+        """start() itself calls _free_resources_for_training() once training data
+        is ready (#30), not only when a test calls the method directly."""
+        manager = make_manager()
+        manager.free_resources_for_train = True
+        calls = []
+
+        async def _free():
+            calls.append(len(calls))
+            manager.free_resources_for_train = False
+
+        manager._free_resources_for_training = _free
+        await manager.start()
+        assert calls == [0]
+
+    @pytest.mark.asyncio
+    async def test_start_loop_leaves_sims_alone_when_disabled(self):
+        manager = make_manager()
+        manager.free_resources_for_train = False
+        calls = []
+
+        async def _free():
+            calls.append(1)
+
+        manager._free_resources_for_training = _free
+        await manager.start()
+        assert calls == []

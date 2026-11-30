@@ -448,3 +448,20 @@ class TestDragonDescriptors:
         assert no_affinity_calls, (
             "sim descriptor should use Policy() with no gpu_affinity"
         )
+
+    def test_selection_descriptor_is_a_single_process(self, tmp_home):
+        """Selection runs as one process (process_template + Policy), like the
+        other tasks; process_templates [[1]] fails to unpack on Dragon."""
+        import inspect
+
+        wf, policy_cls = self._make_dragon_workflow(tmp_home)
+        decorated = [
+            c.args[0]
+            for c in wf.flow.executable_task.return_value.call_args_list
+            if c.args and getattr(c.args[0], "__name__", "") == "selection"
+        ]
+        assert decorated, "selection was not registered"
+        desc = inspect.signature(decorated[0]).parameters["task_description"].default
+        assert "process_templates" not in desc
+        assert set(desc) == {"process_template"}
+        assert "policy" in desc["process_template"]
