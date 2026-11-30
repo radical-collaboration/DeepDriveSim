@@ -326,6 +326,7 @@ class TestFinalizeResults:
         assert workflow.run_workflow is False
         assert workflow.shutting_down.is_set()
 
+
 # ---------------------------------------------------------------------------
 # Group 8: Dragon descriptor — register_tasks() with engine: dragon
 # ---------------------------------------------------------------------------
