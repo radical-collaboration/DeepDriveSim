@@ -286,6 +286,22 @@ class TestFinalizeResults:
         await workflow.finalize_results()
         assert workflow.run_workflow is True
 
+    @pytest.mark.asyncio
+    async def test_stops_when_all_sims_failed(self, workflow):
+        workflow.failed_sims = set(range(workflow.total_num_sim))
+        await workflow.finalize_results()
+        assert workflow.run_workflow is False
+        assert workflow.shutting_down.is_set()
+
+    @pytest.mark.asyncio
+    async def test_stops_when_completed_plus_failed_reaches_total(self, workflow):
+        half = workflow.total_num_sim // 2
+        workflow.completed_sims = list(range(half))
+        workflow.failed_sims = set(range(half, workflow.total_num_sim))
+        await workflow.finalize_results()
+        assert workflow.run_workflow is False
+        assert workflow.shutting_down.is_set()
+
 
 # ---------------------------------------------------------------------------
 # Group 8: Dragon descriptor — register_tasks() with engine: dragon
