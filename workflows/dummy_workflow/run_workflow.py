@@ -31,6 +31,10 @@ async def run_dummy(config_file: str) -> None:
         engine_concurrent = await ConcurrentExecutionBackend()
         asyncflow = await WorkflowEngine.create(engine_concurrent)
 
+    # The backend actually in use (after the Dragon -> Concurrent fallback), for
+    # subprocesses that check it, e.g. the LOF agent (agents/lof/lof.py).
+    os.environ["DDSIM_BACKEND"] = backend
+
     # --- Telemetry
     telemetry = None
     if cfg.get("telemetry", True):
@@ -107,7 +111,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--config_file",
         type=str,
-        default="config.yaml",
+        default=str(Path(__file__).parent / "config.yaml"),
         help="Path to workflow config file",
     )
 

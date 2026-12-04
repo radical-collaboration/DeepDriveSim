@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 import random
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
@@ -119,8 +120,19 @@ def get_intrinsic_score(
 ) -> Tuple["npt.ArrayLike", "npt.ArrayLike"]:
 
     if cfg.intrinsic_score == "lof":
-        # Perform LocalOutlierFactor outlier detection on embeddings
-        clf = LocalOutlierFactor(n_jobs=cfg.sklearn_num_jobs)
+        # Under Dragon, multiprocessing's Pool is Dragon's (dragon.mpbridge.pool,
+        # https://dragonhpc.github.io/dragon/doc/_build/html/ref/mpbridge/dragon.mpbridge.pool.html),
+        # so the ThreadPool joblib starts for n_jobs != 1 fails on Python 3.13 with
+        #   TypeError: super(type, obj): obj (instance of ThreadPool) is not an
+        #   instance or subtype of type (DragonPool).
+        # Use one job on Dragon.  run_workflow.py sets DDSIM_BACKEND to the backend
+        # in use, so this also holds when Dragon is the default (variable unset).
+        _n_jobs = (
+            1
+            if os.environ.get("DDSIM_BACKEND") == "dragon"
+            else cfg.sklearn_num_jobs
+        )
+        clf = LocalOutlierFactor(n_jobs=_n_jobs)
         embeddings = np.nan_to_num(embeddings, nan=0.0)  # type: ignore[no-untyped-call]
         # Array with 1 if inlier, -1 if outlier
         clf.fit_predict(embeddings)
