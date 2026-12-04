@@ -273,3 +273,21 @@ class TestDummyWorkflowFinalize:
         workflow.run_workflow = True
         await workflow.finalize_results()
         assert workflow.run_workflow is True
+
+    @pytest.mark.asyncio
+    async def test_finalize_results_stops_when_all_sims_failed(self, workflow):
+        """failed_sims alone count toward the exit condition."""
+        workflow.failed_sims = set(range(workflow.num_inputs))
+        await workflow.finalize_results()
+        assert workflow.run_workflow is False
+        assert workflow.shutting_down.is_set()
+
+    @pytest.mark.asyncio
+    async def test_finalize_results_stops_on_mixed_completed_and_failed(self, workflow):
+        """completed_sims + failed_sims together trigger exit at num_inputs."""
+        half = workflow.num_inputs // 2
+        workflow.completed_sims = list(range(half))
+        workflow.failed_sims = set(range(half, workflow.num_inputs))
+        await workflow.finalize_results()
+        assert workflow.run_workflow is False
+        assert workflow.shutting_down.is_set()

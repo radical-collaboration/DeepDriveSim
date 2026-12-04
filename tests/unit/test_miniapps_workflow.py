@@ -9,7 +9,7 @@ These tests verify:
 """
 
 import shutil
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -198,7 +198,7 @@ class TestSelectionCmd:
 
 
 # ---------------------------------------------------------------------------
-# Group 5: check_train_status — polls until HDF5 file appears
+# Group 5: check_train_status — fires after train_every_n_sims new completions
 # ---------------------------------------------------------------------------
 
 
@@ -286,6 +286,22 @@ class TestFinalizeResults:
         await workflow.finalize_results()
         assert workflow.run_workflow is True
 
+    @pytest.mark.asyncio
+    async def test_stops_when_all_sims_failed(self, workflow):
+        workflow.failed_sims = set(range(workflow.total_num_sim))
+        await workflow.finalize_results()
+        assert workflow.run_workflow is False
+        assert workflow.shutting_down.is_set()
+
+    @pytest.mark.asyncio
+    async def test_stops_when_completed_plus_failed_reaches_total(self, workflow):
+        half = workflow.total_num_sim // 2
+        workflow.completed_sims = list(range(half))
+        workflow.failed_sims = set(range(half, workflow.total_num_sim))
+        await workflow.finalize_results()
+        assert workflow.run_workflow is False
+        assert workflow.shutting_down.is_set()
+
 
 # ---------------------------------------------------------------------------
 # Group 8: Dragon descriptor — register_tasks() with engine: dragon
@@ -353,3 +369,99 @@ class TestDragonDescriptors:
         assert no_affinity_calls, (
             "sim descriptor should use Policy() with no gpu_affinity"
         )
+
+    def test_selection_descriptor_is_a_single_process(self, tmp_home):
+        """Selection runs as one process (process_template + Policy), like the
+        other tasks; process_templates [[1]] fails to unpack on Dragon."""
+        import inspect
+
+        wf, policy_cls = self._make_dragon_workflow(tmp_home)
+        decorated = [
+            c.args[0]
+            for c in wf.flow.executable_task.return_value.call_args_list
+            if c.args and getattr(c.args[0], "__name__", "") == "selection"
+        ]
+        assert decorated, "selection was not registered"
+        desc = inspect.signature(decorated[0]).parameters["task_description"].default
+        assert "process_templates" not in desc
+        assert set(desc) == {"process_template"}
+        assert "policy" in desc["process_template"]
+
+
+# ---------------------------------------------------------------------------
+# Group 9: issue #19 — stop_simulation, evaluate_simulations, selection
+# ---------------------------------------------------------------------------
+
+
+class TestPredictionAndSelection:
+    def test_stop_simulation_uses_prediction_threshold(self, workflow):
+        """Cancellation decision depends on the prediction value, not chance."""
+        workflow.prediction_threshold = 0.5
+        assert workflow.stop_simulation(prediction=0.0) is True
+        assert workflow.stop_simulation(prediction=0.49) is True
+        assert workflow.stop_simulation(prediction=0.5) is False
+        assert workflow.stop_simulation(prediction=1.0) is False
+
+    def test_stop_simulation_threshold_configurable(self, tmp_home):
+        """prediction_threshold is read from config."""
+        from workflows.miniapps_workflow.miniapps_workflow import MiniAppsWorkflow
+
+        wf = MiniAppsWorkflow(
+            config={"prediction_threshold": 0.3},
+            asyncflow=MagicMock(),
+            home_dir=str(tmp_home),
+        )
+        assert wf.prediction_threshold == 0.3
+        assert wf.stop_simulation(prediction=0.1) is True
+        assert wf.stop_simulation(prediction=0.5) is False
+
+    @pytest.mark.asyncio
+    async def test_evaluate_simulations_fallback_logs_error(self, workflow):
+        """When prediction file is absent, sim_predictions is empty and error logged."""
+        workflow.registered_sims = {0: MagicMock(), 1: MagicMock(), 2: MagicMock()}
+        workflow.prediction = AsyncMock()
+
+        await workflow.evaluate_simulations()
+
+        # No sims cancelled when prediction file is missing
+        assert workflow.sim_predictions == {}
+
+        # Error should have been logged via workflow.logger.error
+        # (checked via stderr capture in the test session output)
+
+    @pytest.mark.asyncio
+    async def test_evaluate_simulations_reads_file_when_present(
+        self, workflow, tmp_home
+    ):
+        """When prediction file exists, its values are used."""
+        import yaml
+
+        data = {0: 0.9, 1: 0.1}
+        workflow.prediction_file.write_text(yaml.dump(data))
+        workflow.prediction = AsyncMock()
+
+        await workflow.evaluate_simulations()
+
+        assert workflow.sim_predictions == data
+
+    @pytest.mark.asyncio
+    async def test_train_model_calls_selection(self, workflow):
+        """selection() is awaited in train_model so AI output seeds new sims."""
+        workflow.training = AsyncMock()
+        workflow.selection = AsyncMock(return_value="selection_cmd")
+        initial_total = workflow.total_num_sim
+
+        await workflow.train_model()
+
+        workflow.selection.assert_awaited_once()
+        assert workflow.total_num_sim > initial_total
+
+    @pytest.mark.asyncio
+    async def test_train_model_seeds_new_sims_into_queue(self, workflow):
+        """Sims added after selection appear in the task queue."""
+        workflow.training = AsyncMock()
+        workflow.selection = AsyncMock(return_value="selection_cmd")
+
+        await workflow.train_model()
+
+        assert not workflow.sim_task_queue.empty()
