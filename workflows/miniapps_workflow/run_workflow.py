@@ -32,6 +32,9 @@ async def run_miniapps(config_file: str) -> None:
         engine_concurrent = await ConcurrentExecutionBackend()
         asyncflow = await WorkflowEngine.create(engine_concurrent)
 
+    # The backend actually in use (after the Dragon -> Concurrent fallback), for
+    # subprocesses that check it, e.g. the LOF agent (agents/lof/lof.py).
+    os.environ["DDSIM_BACKEND"] = backend
     cfg["engine"] = backend
 
     # --- Telemetry
@@ -61,35 +64,33 @@ async def run_miniapps(config_file: str) -> None:
 
     try:
         await asyncio.gather(*[r.start() for r in replicas])
-    except Exception as e:
-        import traceback
-
-        traceback.print_exc()
-        print(f"An error occurred during workflow execution: {e}")
     finally:
         await asyncio.gather(*[r.close() for r in replicas])
 
-        try:
-            summary = telemetry.summary()
-            print(f"Tasks — {summary['tasks']}")
-            if summary.get("duration"):
-                d = summary["duration"]
-                print(
-                    f"Mean task time: {d['mean_seconds']:.2f} s  "
-                    f"Max: {d['max_seconds']:.2f} s"
-                )
-        except Exception as e:
-            print(f"An error occurred during telemetry summary: {e}")
-
-        if telemetry:
+        if telemetry is not None:
+            try:
+                summary = telemetry.summary()
+                print(f"Tasks — {summary['tasks']}")
+                if summary.get("duration"):
+                    d = summary["duration"]
+                    print(
+                        f"Mean task time: {d['mean_seconds']:.2f} s  "
+                        f"Max: {d['max_seconds']:.2f} s"
+                    )
+            except Exception as e:
+                print(f"Telemetry summary unavailable: {e}")
             await telemetry.stop()
+
         await asyncflow.shutdown()
 
         pending = {t for t in asyncio.all_tasks() if t is not asyncio.current_task()}
-        if pending:
-            for t in pending:
-                t.cancel()
-            await asyncio.gather(*pending, return_exceptions=True)
+        for t in pending:
+            t.cancel()
+        for t in pending:
+            try:
+                await t
+            except (asyncio.CancelledError, Exception):
+                pass
 
     print()
     print("=" * 60)
@@ -105,7 +106,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--config_file",
         type=str,
-        default="config.yaml",
+        default=str(Path(__file__).parent / "config.yaml"),
         help="Path to workflow configuration file",
     )
 

@@ -2,6 +2,7 @@
 import argparse
 import asyncio
 import os
+from pathlib import Path
 
 from radical.asyncflow import WorkflowEngine
 
@@ -29,6 +30,10 @@ async def run_exchange(config_file: str) -> None:
         engine_concurrent = await ConcurrentExecutionBackend()
         asyncflow = await WorkflowEngine.create(engine_concurrent)
 
+    # The backend actually in use (after the Dragon -> Concurrent fallback), for
+    # subprocesses that check it, e.g. the LOF agent (agents/lof/lof.py).
+    os.environ["DDSIM_BACKEND"] = backend
+
     # --- Telemetry
     telemetry = None
     if cfg.get("telemetry", True):
@@ -47,22 +52,19 @@ async def run_exchange(config_file: str) -> None:
 
     try:
         await workflow.start()
-    except Exception as e:
-        print(f"An error occurred during workflow execution: {e}")
     finally:
-        try:
-            summary = telemetry.summary()
-            print(f"Tasks — {summary['tasks']}")
-            if summary.get("duration"):
-                d = summary["duration"]
-                print(
-                    f"Mean task time: {d['mean_seconds']:.2f} s  "
-                    f"Max: {d['max_seconds']:.2f} s"
-                )
-        except Exception:
-            pass
-
-        if telemetry:
+        if telemetry is not None:
+            try:
+                summary = telemetry.summary()
+                print(f"Tasks — {summary['tasks']}")
+                if summary.get("duration"):
+                    d = summary["duration"]
+                    print(
+                        f"Mean task time: {d['mean_seconds']:.2f} s  "
+                        f"Max: {d['max_seconds']:.2f} s"
+                    )
+            except Exception:
+                pass
             await telemetry.stop()
 
         # ExchangeWorkflow.close() calls asyncflow.shutdown() internally.
@@ -77,7 +79,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--config_file",
         type=str,
-        default="config.yaml",
+        default=str(Path(__file__).parent / "config.yaml"),
         help="Path to workflow config file (default: config.yaml next to this script)",
     )
 
