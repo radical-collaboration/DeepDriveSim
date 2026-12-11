@@ -121,7 +121,7 @@ class DDSimManager:
                 # Confirmed permanent kill — count it now that the task is gone.
                 self._perm_cancelled.discard(sim_idx)
                 self.completed_sims.add(sim_idx)
-            else:
+            elif not self.shutting_down.is_set():  # at shutdown all sims are cancelled
                 self.logger.info(
                     f"Sim {sim_idx} cancelled for resources — re-queuing",
                     component=f"{self.name}-sim",
@@ -132,7 +132,9 @@ class DDSimManager:
             # cancel, so clean up _perm_cancelled if it was marked.
             self._perm_cancelled.discard(sim_idx)
             exc = task.exception()
-            if exc:
+            if exc and self.shutting_down.is_set():
+                pass  # failed while the run is stopping: no re-run
+            elif exc:
                 retries = self._retry_counts.get(sim_idx, 0)
                 if retries < self.max_retries:
                     self._retry_counts[sim_idx] = retries + 1

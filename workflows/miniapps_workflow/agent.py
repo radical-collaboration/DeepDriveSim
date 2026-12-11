@@ -1,7 +1,6 @@
 #!/usr/bin/env python
 
 import argparse
-import importlib.util
 import os
 import random
 import socket
@@ -10,7 +9,16 @@ import time
 import wfMiniAPI.kernel as wf
 import yaml
 
-default_device = "gpu" if importlib.util.find_spec("cupy") is not None else "cpu"
+
+def pick_device():
+    """gpu when CuPy is installed and sees a GPU, else cpu."""
+    try:
+        import cupy
+
+        cupy.cuda.runtime.getDevice()  # raises if no GPU / driver mismatch
+        return "gpu"
+    except Exception:
+        return "cpu"
 
 
 def parse_args():
@@ -20,10 +28,13 @@ def parse_args():
         type=int,
         default=300,
         metavar="N",
-        help="number of epochs to train (default: 30)",
+        help="number of epochs to train (default: 300)",
     )
     parser.add_argument(
-        "--device", default=default_device, help="Wheter this is running on cpu or gpu"
+        "--device",
+        choices=["auto", "cpu", "gpu"],
+        default="auto",
+        help="cpu, gpu, or auto: gpu when CuPy finds one (default: auto)",
     )
     parser.add_argument(
         "--phase",
@@ -36,8 +47,8 @@ def parse_args():
     )
     parser.add_argument(
         "--output_file",
-        default="predictions.json",
-        help="name of the output prediction file",
+        default="predictions.yaml",
+        help="the prediction scores (YAML: sim index -> score)",
     )
     parser.add_argument(
         "--num_sample", type=int, default=100, help="num of samples in matrix mult"
@@ -49,7 +60,7 @@ def parse_args():
         "--num_mult_outlier",
         type=int,
         default=10,
-        help="number of matrix mult to perform",
+        help="number of matrix mult per epoch on the outlier batch",
     )
     parser.add_argument(
         "--dense_dim_in",
@@ -101,7 +112,8 @@ def parse_args():
     parser.add_argument(
         "--train_dir",
         default="",
-        help="directory training wrote the model to; defaults to data_root_dir",
+        help="directory training wrote the model to, read before inference; "
+        "defaults to data_root_dir",
     )
 
     args = parser.parse_args()
@@ -125,17 +137,11 @@ def main():
     print("root_path for data = ", root_path)
     print("model_path for output = ", model_path)
 
-    try:
-        import cupy
-
-        cupy.cuda.runtime.getDevice()  # raises if no GPU / driver mismatch
-        device = "gpu"
-    except Exception:
-        device = "cpu"
+    device = args.device if args.device != "auto" else pick_device()
 
     wf.sleep(args.preprocess_time)
-    # load the model this iteration's training wrote (training runs first), not a
-    # sim's output, which a sim killed by prediction never writes
+    # load the model this iteration's training wrote (it always exists: training
+    # runs first); not a simulation's output, which a killed sim never writes
     train_path = (args.train_dir or args.data_root_dir) + f"/phase{args.phase}" + "/"
     wf.readNonMPI(args.read_size, train_path, args.instance_index)
     wf.generateRandomNumber(device, args.num_sample * args.dense_dim_in)

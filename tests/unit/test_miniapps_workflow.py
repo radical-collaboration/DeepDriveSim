@@ -8,6 +8,7 @@ These tests verify:
   - check_train_status polls until the expected HDF5 file appears.
 """
 
+import asyncio
 import shutil
 import subprocess
 import sys
@@ -452,6 +453,7 @@ class TestPredictionAndSelection:
         """selection() is awaited in train_model so AI output seeds new sims."""
         workflow.training = AsyncMock()
         workflow.selection = AsyncMock(return_value="selection_cmd")
+        workflow.completed_sims = {0}
         initial_total = workflow.total_num_sim
 
         await workflow.train_model()
@@ -464,6 +466,7 @@ class TestPredictionAndSelection:
         """Sims added after selection appear in the task queue."""
         workflow.training = AsyncMock()
         workflow.selection = AsyncMock(return_value="selection_cmd")
+        workflow.completed_sims = {0}
 
         await workflow.train_model()
 
@@ -492,12 +495,127 @@ class TestSteeringFiles:
         assert f"--train_dir {workflow.model_dir} " in workflow._prediction_cmd()
 
     def test_training_reads_a_completed_sims_checkpoint(self, workflow):
+        assert workflow.data_sim() is None
         workflow.iteration = 2
-        assert workflow.data_sim() == 2  # none completed: as before
         workflow.completed_sims = {0, 1, 2}
+        workflow.finished_sims = {0, 1, 2}
         assert "--sim_index 2 " in workflow._training_cmd()  # sim <iteration>
-        workflow.completed_sims = {0, 1}  # sim 2 not done (or failed)
+        workflow.finished_sims = {0, 1}  # sim 2 was killed by prediction
         assert workflow.data_sim() == 1
+        workflow.finished_sims = set()  # only prediction kills: checkpoint exists
+        assert workflow.data_sim() == 2
+
+    @pytest.mark.asyncio
+    async def test_post_process_sim_records_finished_sims(self, workflow):
+        assert workflow.call_post_process_sim is True
+        await workflow.post_process_sim(3)
+        assert workflow.finished_sims == {3}
+
+
+# ---------------------------------------------------------------------------
+# Group: failed steering tasks, and a round with nothing to train on
+# ---------------------------------------------------------------------------
+
+
+class TestSteeringFailures:
+    @pytest.mark.asyncio
+    async def test_failed_training_is_rerun(self, workflow):
+        workflow.training = AsyncMock(side_effect=[RuntimeError("boom"), None])
+        workflow.selection = AsyncMock()
+        workflow.completed_sims = {0}
+        await workflow.train_model()
+        assert workflow.training.await_count == 2
+        workflow.selection.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stage", ["training", "selection", "prediction"])
+    async def test_stage_failing_every_time_raises(self, workflow, stage):
+        from workflows.miniapps_workflow.miniapps_workflow import SteeringTaskError
+
+        workflow.training = AsyncMock()
+        workflow.selection = AsyncMock()
+        workflow.prediction = AsyncMock()
+        setattr(workflow, stage, AsyncMock(side_effect=RuntimeError("boom")))
+        workflow.completed_sims = {0}
+        with pytest.raises(SteeringTaskError, match=stage):
+            if stage == "prediction":
+                await workflow.evaluate_simulations()
+            else:
+                await workflow.train_model()
+        assert getattr(workflow, stage).await_count == workflow.max_retries + 1
+
+    @pytest.mark.asyncio
+    async def test_no_completed_sim_skips_the_round(self, workflow):
+        workflow.training = AsyncMock()
+        workflow.selection = AsyncMock()
+        workflow.prediction = AsyncMock()
+        workflow.failed_sims = {0, 1}
+        await workflow.train_model()
+        await workflow.evaluate_simulations()
+        workflow.training.assert_not_awaited()
+        workflow.selection.assert_not_awaited()
+        workflow.prediction.assert_not_awaited()
+        assert workflow.iteration == 0 and workflow.sim_predictions == {}
+        # the next round runs normally
+        workflow.completed_sims = {2}
+        await workflow.train_model()
+        await workflow.evaluate_simulations()
+        workflow.prediction.assert_awaited_once()
+
+
+# ---------------------------------------------------------------------------
+# Group: re-queuing at shutdown, and freeing resources on Dragon
+# ---------------------------------------------------------------------------
+
+
+class TestShutdownAndDragon:
+    def _done(self, cancelled=False, exc=None):
+        task = MagicMock()
+        task.cancelled.return_value = cancelled
+        task.exception.return_value = exc
+        return task
+
+    @pytest.mark.asyncio
+    async def test_cancel_at_shutdown_is_not_requeued(self, workflow):
+        workflow.sim_inputs[1] = 1
+        workflow.shutting_down.set()
+        workflow._on_sim_done(self._done(cancelled=True), 1)
+        await asyncio.sleep(0)
+        assert workflow.sim_task_queue.empty()
+        assert not workflow.completed_sims
+
+    @pytest.mark.asyncio
+    async def test_failure_at_shutdown_is_not_retried(self, workflow):
+        workflow.sim_inputs[1] = 1
+        workflow.shutting_down.set()
+        workflow._on_sim_done(self._done(exc=RuntimeError("killed")), 1)
+        await asyncio.sleep(0)
+        assert workflow.sim_task_queue.empty()
+        assert not workflow._retry_counts
+
+    @pytest.mark.asyncio
+    async def test_resource_cancel_still_requeues(self, workflow):
+        workflow.sim_inputs[1] = 1
+        workflow._on_sim_done(self._done(cancelled=True), 1)
+        await asyncio.sleep(0)
+        assert workflow.sim_task_queue.qsize() == 1
+
+    def test_dragon_never_frees_resources(self, tmp_home):
+        from workflows.miniapps_workflow.miniapps_workflow import MiniAppsWorkflow
+
+        cfg = {"engine": "dragon", "free_resources_for_train": True}
+        with patch.dict(
+            "sys.modules",
+            {
+                "dragon": MagicMock(),
+                "dragon.infrastructure": MagicMock(),
+                "dragon.infrastructure.policy": MagicMock(Policy=MagicMock()),
+            },
+        ):
+            wf = MiniAppsWorkflow(
+                config=cfg, asyncflow=MagicMock(), name="d", home_dir=str(tmp_home)
+            )
+        assert wf.free_resources_for_train is False
 
 
 # ---------------------------------------------------------------------------
@@ -557,7 +675,7 @@ class TestTaskScripts:
         self._run(
             "training.py",
             *("--data_root_dir", sims, "--model_dir", model),
-            *("--instance_index", 5, "--sim_index", 3),
+            *("--instance_index", 5, "--sim_index", 3, "--device", "cpu"),
             *("--preprocess_time", 0, "--num_epochs", 1, "--num_sample", 2),
             *("--dense_dim_in", 4, "--dense_dim_out", 2, "--write_size", 64),
         )
@@ -576,7 +694,7 @@ class TestTaskScripts:
             "agent.py",
             *("--data_root_dir", sims, "--model_dir", tmp_path / "pred"),
             *("--train_dir", model, "--instance_index", 2, "--iteration", 2),
-            *("--output_file", scores, "--preprocess_time", 0),
+            *("--output_file", scores, "--device", "cpu", "--preprocess_time", 0),
             *("--num_epochs", 1, "--num_mult", 1, "--num_mult_outlier", 1),
             *("--num_sample", 2, "--dense_dim_in", 4, "--dense_dim_out", 2),
             *("--write_size", 64),

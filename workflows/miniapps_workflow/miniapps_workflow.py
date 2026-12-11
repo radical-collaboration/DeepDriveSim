@@ -28,8 +28,20 @@ except ImportError:
     MiniAppsStageTimer = None
 
 
+class SteeringTaskError(RuntimeError):
+    """A training, selection or prediction task failed on every attempt."""
+
+
 class MiniAppsWorkflow(DDSimManager):
-    """MiniApps workflow — Dragon/asyncflow backend."""
+    """MiniApps workflow — Dragon/asyncflow backend.
+
+    Training, selection and prediction are re-run up to ``max_retries`` times; if
+    one still fails, the replica stops with ``SteeringTaskError``.  Training reads
+    the early checkpoint of a sim that has completed; selection and prediction read
+    the model training wrote, and selection writes to its own directory, so none of
+    them depends on a particular sim having finished (a sim killed by prediction
+    never writes its final output).
+    """
 
     def __init__(self, config: dict = None, **kwargs):
         cfg = config or {}
@@ -89,6 +101,11 @@ class MiniAppsWorkflow(DDSimManager):
         self.call_cancel_simulations = True
         self.call_finalize_results = True
         self.call_evaluate_simulations = True
+        # post_process_sim records the sims that ran to the end (finished_sims)
+        self.call_post_process_sim = True
+        self.finished_sims: set = set()
+        # set when a round has no completed sim to train on: prediction is skipped
+        self._skip_round = False
 
         self.total_num_sim = int(cfg.get("total_num_sim", 25))
         self.sims_per_selection = int(cfg.get("sims_per_selection", 2))
@@ -105,6 +122,10 @@ class MiniAppsWorkflow(DDSimManager):
 
         self.clean_unregistered_sims = bool(cfg.get("clean_unregistered_sims", False))
         self.engine = cfg.get("engine", "concurrent")
+        if self.engine != "concurrent":
+            # Dragon places training on its own GPU (gpu_id): cancelling a running
+            # sim would only lose its work (config: "no effect on Dragon")
+            self.free_resources_for_train = False
         self.gpus_per_node = int(cfg.get("gpus_per_node", 4))
         # GPU reserved for training/inference on this node.
         # Set per-replica (e.g. gpu_id: 0 for replica 0, gpu_id: 1 for replica 1)
@@ -188,14 +209,36 @@ class MiniAppsWorkflow(DDSimManager):
         )
         return f"{self.selection_executable} {self.src_dir}/selection.py {args}"
 
-    def data_sim(self) -> int:
+    def data_sim(self):
         """The sim whose early checkpoint training reads: sim ``iteration`` when it
-        has completed, else the latest that has (its checkpoint exists; a sim killed
-        by prediction wrote one before it was scored).  With none completed, sim
-        ``iteration`` as before."""
-        if self.iteration in self.completed_sims or not self.completed_sims:
-            return self.iteration
-        return max(self.completed_sims)
+        has finished, else the latest that has.  A sim killed by prediction counts
+        only when no sim ran to the end; its checkpoint was written before it was
+        scored.  None when no sim has completed."""
+        for done in (self.finished_sims, self.completed_sims):
+            if self.iteration in done:
+                return self.iteration
+            if done:
+                return max(done)
+        return None
+
+    async def _steer(self, stage, task):
+        """Run a training, selection or prediction task, re-running it up to
+        max_retries times; raise SteeringTaskError if every attempt fails."""
+        for attempt in range(self.max_retries + 1):
+            try:
+                return await task()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if attempt == self.max_retries:
+                    raise SteeringTaskError(
+                        f"{self.name}: {stage} failed {attempt + 1} time(s): {exc}"
+                    ) from exc
+                self.logger.warning(
+                    f"{stage} failed (attempt {attempt + 1}"
+                    f"/{self.max_retries + 1}, re-running): {exc}",
+                    component=self.name,
+                )
 
     # --------------------------------------------------------------------------
     def register_tasks(self):
@@ -269,8 +312,12 @@ class MiniAppsWorkflow(DDSimManager):
 
     # --------------------------------------------------------------------------
     async def evaluate_simulations(self):
+        if self._skip_round:  # no model was trained this round
+            self._skip_round = False
+            self.sim_predictions = {}
+            return
         t = time.time()
-        await self.prediction()
+        await self._steer("prediction", self.prediction)
         self._emit_stage("prediction", (time.time() - t) * 1000)
         try:
             with open(self.prediction_file) as f:
@@ -315,6 +362,14 @@ class MiniAppsWorkflow(DDSimManager):
         return False
 
     async def train_model(self):
+        if not self.completed_sims:
+            # every sim so far failed (nothing is left running, or training would
+            # still be waiting): nothing to train on, so finalize_results ends
+            self.logger.warning(
+                "No completed simulation to train on", component=self.name
+            )
+            self._skip_round = True
+            return
         self._sims_at_last_train = len(self.completed_sims)
         self.iteration += 1
         if self.debug:
@@ -326,7 +381,7 @@ class MiniAppsWorkflow(DDSimManager):
                 component=self.name,
             )
         t = time.time()
-        await self.training()
+        await self._steer("training", self.training)
         self._emit_stage("training", (time.time() - t) * 1000)
         if self.debug:
             self.logger.task_completed("Training Completed", component=self.name)
@@ -334,7 +389,7 @@ class MiniAppsWorkflow(DDSimManager):
         # Selection: AI output seeds new simulations (emulated — selection.py
         # reads the trained model and writes candidate starting points to
         # model_output/select/, but new indices are the driver here).
-        await self.selection()
+        await self._steer("selection", self.selection)
         if self.debug:
             self.logger.task_completed("Selection Completed", component=self.name)
         if self.total_num_sim >= self.max_total_sims:
@@ -388,7 +443,7 @@ class MiniAppsWorkflow(DDSimManager):
                 )
 
     async def post_process_sim(self, sim_idx):
-        pass
+        self.finished_sims.add(sim_idx)
 
     async def close(self):
         # Temporary cleanup to test campaign manager and aid Disk quota exceeded.
