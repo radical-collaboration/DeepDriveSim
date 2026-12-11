@@ -41,6 +41,7 @@ class MiniAppsWorkflow(DDSimManager):
         self._on_ready = kwargs.get("on_ready", None)
         self._data_ready_signaled = False
         self.miniapps_data_ready = int(cfg.get("miniapps_data_ready", 3))
+        self.sleep_time = int(cfg.get("sleep_time", 20))
         # How many new completed sims (since last training run) to wait for.
         # Defaults to miniapps_data_ready so a single key covers both uses.
         # Note: completed_sims counts both normally-finished and
