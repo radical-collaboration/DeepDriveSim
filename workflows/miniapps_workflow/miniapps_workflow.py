@@ -62,6 +62,7 @@ class MiniAppsWorkflow(DDSimManager):
         self.prediction_dir = self._ensure_dir(
             self.home_dir / "model_output" / "predict"
         )
+        self.selection_dir = self._ensure_dir(self.home_dir / "model_output" / "select")
 
         _default_src = str(Path(__file__).parent)
         self.src_dir = cfg.get("src_dir") or _default_src
@@ -156,6 +157,7 @@ class MiniAppsWorkflow(DDSimManager):
             f"--data_root_dir {self.sim_output_dir} "
             f"--model_dir {self.model_dir} "
             f"--instance_index {self.iteration} "
+            f"--sim_index {self.data_sim()} "
             f"--phase {self.phase} "
             f"--num_epochs {self.num_epochs}"
         )
@@ -165,6 +167,7 @@ class MiniAppsWorkflow(DDSimManager):
         args = (
             f"--data_root_dir {self.sim_output_dir} "
             f"--model_dir {self.prediction_dir} "
+            f"--train_dir {self.model_dir} "
             f"--instance_index {self.iteration} "
             f"--iteration {self.iteration} "
             f"--phase {self.phase} "
@@ -178,10 +181,21 @@ class MiniAppsWorkflow(DDSimManager):
     def _selection_cmd(self) -> str:
         args = (
             f"--data_root_dir {self.sim_output_dir} "
+            f"--model_dir {self.model_dir} "
+            f"--output_dir {self.selection_dir} "
             f"--instance_index {self.iteration} "
             f"--phase {self.phase}"
         )
         return f"{self.selection_executable} {self.src_dir}/selection.py {args}"
+
+    def data_sim(self) -> int:
+        """The sim whose early checkpoint training reads: sim ``iteration`` when it
+        has completed, else the latest that has (its checkpoint exists; a sim killed
+        by prediction wrote one before it was scored).  With none completed, sim
+        ``iteration`` as before."""
+        if self.iteration in self.completed_sims or not self.completed_sims:
+            return self.iteration
+        return max(self.completed_sims)
 
     # --------------------------------------------------------------------------
     def register_tasks(self):
@@ -318,7 +332,8 @@ class MiniAppsWorkflow(DDSimManager):
             self.logger.task_completed("Training Completed", component=self.name)
 
         # Selection: AI output seeds new simulations (emulated — selection.py
-        # writes candidate starting points, but new indices are the driver here).
+        # reads the trained model and writes candidate starting points to
+        # model_output/select/, but new indices are the driver here).
         await self.selection()
         if self.debug:
             self.logger.task_completed("Selection Completed", component=self.name)

@@ -98,6 +98,11 @@ def parse_args():
         default="",
         help="directory to write model output; defaults to data_root_dir",
     )
+    parser.add_argument(
+        "--train_dir",
+        default="",
+        help="directory training wrote the model to; defaults to data_root_dir",
+    )
 
     args = parser.parse_args()
 
@@ -129,7 +134,10 @@ def main():
         device = "cpu"
 
     wf.sleep(args.preprocess_time)
-    wf.readNonMPI(args.read_size, root_path, args.instance_index)
+    # load the model this iteration's training wrote (training runs first), not a
+    # sim's output, which a sim killed by prediction never writes
+    train_path = (args.train_dir or args.data_root_dir) + f"/phase{args.phase}" + "/"
+    wf.readNonMPI(args.read_size, train_path, args.instance_index)
     wf.generateRandomNumber(device, args.num_sample * args.dense_dim_in)
     wf.generateRandomNumber(device, args.dense_dim_in * args.dense_dim_out)
     if device == "gpu":

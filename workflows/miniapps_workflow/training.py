@@ -76,6 +76,12 @@ def parse_args():
         required=True,
         help="use to distinguish different training task. Should be from 0~n-1",
     )
+    parser.add_argument(
+        "--sim_index",
+        type=int,
+        default=None,
+        help="the sim whose early checkpoint to read (default: instance_index)",
+    )
 
     args = parser.parse_args()
 
@@ -112,7 +118,8 @@ def main():
     # once train_every_n_sims sims have finished, but sim <iteration> may still
     # be running, and a sim writes its final output to phase<N>/ only when it
     # ends.
-    wf.readNonMPI(args.read_size, root_path + "ckpt/", args.instance_index)
+    sim_index = args.instance_index if args.sim_index is None else args.sim_index
+    wf.readNonMPI(args.read_size, root_path + "ckpt/", sim_index)
     wf.sleep(args.preprocess_time)
     wf.generateRandomNumber(device, args.num_sample * args.dense_dim_in)
     wf.generateRandomNumber(device, args.dense_dim_in * args.dense_dim_out)
