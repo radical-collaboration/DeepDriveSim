@@ -205,6 +205,12 @@ class DDMdWorkflow(DDSimManager):
             self.run_workflow = False
             return
 
+        # The next iteration re-runs sims 0..num_sims-1, so it starts its counts
+        # (and retries) afresh: completed_sims is a set of those same indices and
+        # would otherwise never grow past num_sims.
+        self.completed_sims.clear()
+        self.failed_sims.clear()
+        self._retry_counts.clear()
         for sim_idx in range(self.num_sims):
             await self.sim_task_queue.put({"sim_idx": sim_idx})
             self.sim_inputs[sim_idx] = None
@@ -219,15 +225,14 @@ class DDMdWorkflow(DDSimManager):
 
     # --------------------------------------------------------------------------
     async def check_train_status(self):
-        """Return True when enough sims have completed to start training.
+        """Return True when enough sims of this iteration have completed to train.
 
         Triggers after `_train_after_fraction` of sims complete (default: all),
         so prediction/cancel can fire while remaining sims are still running.
+        finalize_results() resets the counts for each new iteration.
         """
         threshold = max(1, int(self.num_sims * self._train_after_fraction))
-        return len(self.completed_sims) + len(self.failed_sims) >= threshold * (
-            self.stage_idx + 1
-        )
+        return len(self.completed_sims) + len(self.failed_sims) >= threshold
 
     # --------------------------------------------------------------------------
     def _init_update_config(self, cfg):
