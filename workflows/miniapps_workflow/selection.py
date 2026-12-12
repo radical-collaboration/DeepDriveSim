@@ -43,12 +43,14 @@ def parse_args():
     parser.add_argument(
         "--model_dir",
         default="",
-        help="directory training wrote the model to; defaults to data_root_dir",
+        help="directory training wrote the model to, read to pick new starting points; "
+        "defaults to data_root_dir",
     )
     parser.add_argument(
         "--output_dir",
         default="",
-        help="directory for the selection; default: data_root_dir/phase<N>/selection",
+        help="directory for the selected starting points; defaults to "
+        "data_root_dir/phase<N>/selection, never the simulations' own files",
     )
 
     args = parser.parse_args()
@@ -77,9 +79,9 @@ def main():
     print("model_path for input = ", model_path)
     print("output_path for selection = ", output_path)
 
-    # Read the model training just wrote and write to its own directory:
-    # phase<N>/data_0_<i>.h5 is sim i's output, which selection must neither
-    # overwrite nor need (a sim killed by prediction never writes it).
+    # Read the model training just wrote and write the selection to its own
+    # directory: phase<N>/data_0_<i>.h5 is simulation i's output, which this task
+    # must neither overwrite nor need (a sim killed by prediction never writes it).
     wf.readNonMPI(args.read_size, model_path, args.instance_index)
     wf.writeNonMPI(args.write_size, output_path, args.instance_index)
 
