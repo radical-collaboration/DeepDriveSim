@@ -161,13 +161,14 @@ echo "── Step 5: workflow-mini-apps ──"
 MINIAPPS_DIR="${BASE_DIR}/workflow-mini-apps"
 if [ ! -d "${MINIAPPS_DIR}" ]; then
     echo "Cloning workflow-mini-apps → ${MINIAPPS_DIR}"
-    git clone -b Tutorial_reprod \
-        https://github.com/radical-cybertools/workflow-mini-apps.git \
+    git clone https://github.com/radical-cybertools/workflow-mini-apps.git \
         "${MINIAPPS_DIR}"
 else
     echo "workflow-mini-apps already cloned at ${MINIAPPS_DIR}"
 fi
-"${PIP}" install -q -e "${MINIAPPS_DIR}/wfMiniAPI"
+# the wfMiniAPI package is at the repository root; io and mpi: h5py and mpi4py
+# for the task scripts' I/O kernels
+"${PIP}" install -q -e "${MINIAPPS_DIR}[io,mpi]"
 
 # ── 6. DeepDriveSim + Dragon (editable) ───────────────────────────────────────
 echo ""

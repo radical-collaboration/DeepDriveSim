@@ -108,7 +108,7 @@ echo "── Step 4: DeepDriveSim [dragon] (editable) ──"
 # ── 5. radical.asyncflow + rhapsody ──────────────────────────────────────────
 echo ""
 echo "── Step 5: radical.asyncflow + rhapsody ──"
-"${PIP}" install -q --force-reinstall "radical.asyncflow>=0.3.0"
+"${PIP}" install -q --force-reinstall "radical.asyncflow>=0.8"
 "${PIP}" install -q --force-reinstall "rhapsody-py[dragon,telemetry]"
 "${PIP}" install -q matplotlib
 

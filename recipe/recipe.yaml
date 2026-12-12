@@ -8,6 +8,7 @@ schema_version: 1
 context:
   name: ddsim
   version: "0.2.0"
+  python_min: "3.11"
 
 package:
   name: ${{ name|lower }}
@@ -31,8 +32,8 @@ requirements:
   run:
     - python >=${{ python_min }}
     - pyyaml
-    - rhapsody-py
-    - radical.asyncflow >=0.3.0
+    - rhapsody-py >=0.7
+    - radical.asyncflow >=0.8
 
 tests:
   - python:
