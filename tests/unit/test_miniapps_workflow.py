@@ -700,3 +700,49 @@ class TestTaskScripts:
             *("--write_size", 64),
         )
         assert sorted(yaml.safe_load(scores.read_text())) == [0, 1]
+
+
+# ---------------------------------------------------------------------------
+# Group: a failing replica stops the others (run_workflow.run_replicas)
+# ---------------------------------------------------------------------------
+
+
+class _FakeReplica:
+    def __init__(self, fail=False):
+        self.fail = fail
+        self.shutting_down = asyncio.Event()
+        self.stopped = False
+
+    async def start(self):
+        if self.fail:
+            await asyncio.sleep(0)
+            raise RuntimeError("training failed 3 time(s)")
+        try:
+            await asyncio.Event().wait()  # runs until it is stopped
+        except asyncio.CancelledError:
+            self.stopped = self.shutting_down.is_set()
+            raise
+
+
+class TestRunReplicas:
+    @pytest.mark.asyncio
+    async def test_failure_stops_the_other_replicas(self):
+        from workflows.miniapps_workflow.run_workflow import run_replicas
+
+        replicas = [_FakeReplica(), _FakeReplica(fail=True), _FakeReplica()]
+        with pytest.raises(RuntimeError, match="training failed"):
+            await run_replicas(replicas)
+        # stopped after shutting_down was set: their cancelled sims are not
+        # re-queued as resource cancels
+        assert replicas[0].stopped and replicas[2].stopped
+        assert all(r.shutting_down.is_set() for r in replicas)
+
+    @pytest.mark.asyncio
+    async def test_replicas_that_finish_return_normally(self):
+        from workflows.miniapps_workflow.run_workflow import run_replicas
+
+        class Done(_FakeReplica):
+            async def start(self):
+                await asyncio.sleep(0)
+
+        await run_replicas([Done(), Done()])
