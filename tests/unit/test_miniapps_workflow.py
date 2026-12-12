@@ -9,6 +9,7 @@ These tests verify:
 """
 
 import asyncio
+import functools
 import shutil
 import subprocess
 import sys
@@ -623,6 +624,19 @@ class TestShutdownAndDragon:
 # ---------------------------------------------------------------------------
 
 
+@functools.lru_cache(maxsize=1)
+def _mpi_runtime_available() -> bool:
+    """True when mpi4py can load an MPI library.  The package installs without
+    one (pip mpi4py on a laptop), and the task scripts' I/O kernels need it.
+    Probed in a child process so the test process does not initialise MPI."""
+    probe = subprocess.run(
+        [sys.executable, "-c", "from mpi4py import MPI"],
+        capture_output=True,
+        timeout=60,
+    )
+    return probe.returncode == 0
+
+
 class TestTaskScripts:
     """Each task script reads only files that exist."""
 
@@ -633,6 +647,8 @@ class TestTaskScripts:
         pytest.importorskip("h5py")
         pytest.importorskip("mpi4py")
         pytest.importorskip("wfMiniAPI")
+        if not _mpi_runtime_available():
+            pytest.skip("mpi4py is installed but no MPI library loads (e.g. libmpi)")
 
     def _h5(self, path):
         import h5py
