@@ -76,12 +76,8 @@ echo "rhapsody : $(python -c 'import rhapsody; print(rhapsody.__version__)' 2>/d
 echo "dragon   : $(python -c 'import dragon; print(dragon.__version__)' 2>/dev/null || echo n/a)"
 echo ""
 
-# ── Patch config paths to match this installation ────────────────────────────
-WF_DIR="${DDSIM_DIR}/workflows/exchange_workflow"
-sed -i \
-    -e "s|^input:.*|input: ${WF_DIR}/input|" \
-    -e "s|^work_dir:.*|work_dir: ${WF_DIR}/output|" \
-    config.yaml
+# config.yaml's input and work_dir are relative to the config file, so the
+# tracked config is used as it is (it used to be rewritten here with sed -i).
 
 # ── Run ───────────────────────────────────────────────────────────────────────
 DDSIM_BACKEND="${DDSIM_BACKEND:-dragon}"
