@@ -449,6 +449,8 @@ class DummyWorkflow(DDSimManager):
         # Two complementary operations are shown:
         #   1. PRUNE  — drain the queue and drop inputs the model predicts are
         #               unlikely to pass the scoring threshold (saves GPU time).
+        #               A pruned sim counts as completed, like a sim cancelled
+        #               by prediction, so the campaign can still reach its end.
         #   2. ENRICH — add new candidate inputs derived from training output
         #               (active-learning or model-guided generation).
         #
@@ -472,6 +474,9 @@ class DummyWorkflow(DDSimManager):
                 if score is None or score >= self.prediction_threshold:
                     kept.append(item)
                 else:
+                    # It is never run again: count it now, or n_done would stop
+                    # short of num_inputs and the campaign would never end.
+                    self.completed_sims.add(sim_idx)
                     self.logger.info(
                         f"Pruning sim {sim_idx} (predicted score {score:.3f} "
                         f"< threshold {self.prediction_threshold})",
@@ -495,6 +500,7 @@ class DummyWorkflow(DDSimManager):
         #        self.num_inputs += 1   # extend the completion target accordingly
         # ── End inter-iteration queue management ──────────────────────────────
 
+        n_done = len(self.completed_sims) + len(self.failed_sims)  # after pruning
         if n_done >= self.num_inputs:
             # Defensive cleanup: any sims still registered here are perm-cancelled
             # tasks whose done-callbacks haven't fired yet.  cancel_sims() now
