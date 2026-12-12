@@ -9,6 +9,9 @@ These tests verify:
 """
 
 import shutil
+import subprocess
+import sys
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -465,3 +468,117 @@ class TestPredictionAndSelection:
         await workflow.train_model()
 
         assert not workflow.sim_task_queue.empty()
+
+
+# ---------------------------------------------------------------------------
+# Group: files the steering tasks read and write
+# ---------------------------------------------------------------------------
+
+
+class TestSteeringFiles:
+    def test_selection_reads_the_model_and_writes_its_own_dir(self, workflow):
+        # it used to read and overwrite phase<N>/data_0_<iteration>.h5: a sim's
+        # output, missing when that sim was killed by prediction
+        cmd = workflow._selection_cmd()
+        assert f"--model_dir {workflow.model_dir} " in cmd
+        assert f"--output_dir {workflow.selection_dir} " in cmd
+        assert workflow.selection_dir not in (
+            workflow.sim_output_dir,
+            workflow.model_dir,
+            workflow.prediction_dir,
+        )
+
+    def test_prediction_reads_the_trained_model(self, workflow):
+        assert f"--train_dir {workflow.model_dir} " in workflow._prediction_cmd()
+
+    def test_training_reads_a_completed_sims_checkpoint(self, workflow):
+        workflow.iteration = 2
+        assert workflow.data_sim() == 2  # none completed: as before
+        workflow.completed_sims = {0, 1, 2}
+        assert "--sim_index 2 " in workflow._training_cmd()  # sim <iteration>
+        workflow.completed_sims = {0, 1}  # sim 2 not done (or failed)
+        assert workflow.data_sim() == 1
+
+
+# ---------------------------------------------------------------------------
+# Group: the task scripts on real files
+# ---------------------------------------------------------------------------
+
+
+class TestTaskScripts:
+    """Each task script reads only files that exist."""
+
+    SRC = Path(__file__).resolve().parents[2] / "workflows" / "miniapps_workflow"
+
+    @pytest.fixture(autouse=True)
+    def _needs_io(self):
+        pytest.importorskip("h5py")
+        pytest.importorskip("mpi4py")
+        pytest.importorskip("wfMiniAPI")
+
+    def _h5(self, path):
+        import h5py
+        import numpy as np
+
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with h5py.File(path, "w") as f:
+            f.create_dataset("data", data=np.zeros(16, dtype=np.float32))
+        return path
+
+    def _run(self, script, *args):
+        proc = subprocess.run(
+            [sys.executable, str(self.SRC / script), *map(str, args)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert proc.returncode == 0, proc.stderr[-2000:]
+
+    @pytest.mark.timeout(120)
+    def test_selection_after_a_prediction_kill(self, tmp_path):
+        # iteration 4 while sim 4 was killed by prediction: no final output
+        sims, model = tmp_path / "sim_output", tmp_path / "train"
+        out = tmp_path / "select"
+        own = self._h5(sims / "phase0" / "data_0_1.h5").read_bytes()
+        self._h5(model / "phase0" / "data_0_4.h5")
+        self._run(
+            "selection.py",
+            *("--data_root_dir", sims, "--model_dir", model, "--output_dir", out),
+            *("--instance_index", 4, "--read_size", 64, "--write_size", 64),
+        )
+        assert (out / "phase0" / "data_0_4.h5").is_file()
+        assert sorted(p.name for p in (sims / "phase0").iterdir()) == ["data_0_1.h5"]
+        assert (sims / "phase0" / "data_0_1.h5").read_bytes() == own
+
+    @pytest.mark.timeout(120)
+    def test_training_reads_the_given_sims_checkpoint(self, tmp_path):
+        sims, model = tmp_path / "sim_output", tmp_path / "train"
+        self._h5(sims / "phase0" / "ckpt" / "data_0_3.h5")  # none of sim 5
+        self._run(
+            "training.py",
+            *("--data_root_dir", sims, "--model_dir", model),
+            *("--instance_index", 5, "--sim_index", 3),
+            *("--preprocess_time", 0, "--num_epochs", 1, "--num_sample", 2),
+            *("--dense_dim_in", 4, "--dense_dim_out", 2, "--write_size", 64),
+        )
+        assert (model / "phase0" / "data_0_5.h5").is_file()
+
+    @pytest.mark.timeout(120)
+    def test_prediction_reads_the_model_and_scores_running_sims(self, tmp_path):
+        import yaml
+
+        sims, model = tmp_path / "sim_output", tmp_path / "train"
+        for i in (0, 1):  # running sims: early checkpoints only
+            self._h5(sims / "phase0" / "ckpt" / f"data_0_{i}.h5")
+        self._h5(model / "phase0" / "data_0_2.h5")
+        scores = tmp_path / "predictions.yaml"
+        self._run(
+            "agent.py",
+            *("--data_root_dir", sims, "--model_dir", tmp_path / "pred"),
+            *("--train_dir", model, "--instance_index", 2, "--iteration", 2),
+            *("--output_file", scores, "--preprocess_time", 0),
+            *("--num_epochs", 1, "--num_mult", 1, "--num_mult_outlier", 1),
+            *("--num_sample", 2, "--dense_dim_in", 4, "--dense_dim_out", 2),
+            *("--write_size", 64),
+        )
+        assert sorted(yaml.safe_load(scores.read_text())) == [0, 1]
