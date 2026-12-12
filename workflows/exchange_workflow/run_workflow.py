@@ -53,6 +53,10 @@ async def run_exchange(config_file: str) -> None:
     try:
         await workflow.start()
     finally:
+        # ExchangeWorkflow.close() calls asyncflow.shutdown() internally: the
+        # engine first, then telemetry ("Processor is already shutdown").
+        await workflow.close()
+
         if telemetry is not None:
             try:
                 summary = telemetry.summary()
@@ -66,9 +70,6 @@ async def run_exchange(config_file: str) -> None:
             except Exception:
                 pass
             await telemetry.stop()
-
-        # ExchangeWorkflow.close() calls asyncflow.shutdown() internally.
-        await workflow.close()
 
 
 if __name__ == "__main__":

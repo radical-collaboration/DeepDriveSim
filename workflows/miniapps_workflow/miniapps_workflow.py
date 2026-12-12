@@ -354,7 +354,7 @@ class MiniAppsWorkflow(DDSimManager):
         if n_new >= self.train_every_n_sims:
             return True
         # Safety: if nothing is running or queued, no new data will ever arrive.
-        if not self.registered_sims and self.sim_task_queue.empty():
+        if not self.has_pending_work():
             return True
         self.logger.info(
             f"Waiting for training data: {n_new}/{self.train_every_n_sims} new sims.",
@@ -448,6 +448,13 @@ class MiniAppsWorkflow(DDSimManager):
 
     async def close(self):
         # Temporary cleanup to test campaign manager and aid Disk quota exceeded.
+        # A run that did not finish (it failed or was stopped) keeps its outputs
+        # for debugging: finalize_results sets run_workflow False only at the end.
+        if self.run_workflow:
+            self.logger.info(
+                f"Run did not finish: keeping {self.home_dir}", component=self.name
+            )
+            return
         if self.home_dir.exists():
             shutil.rmtree(self.home_dir, ignore_errors=True)
             self.logger.info(

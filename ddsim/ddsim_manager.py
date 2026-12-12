@@ -71,6 +71,10 @@ class DDSimManager:
         self._retry_counts: dict = {}
 
         self.shutting_down = asyncio.Event()
+
+        # Re-queues scheduled from _on_sim_done (a done-callback cannot await):
+        # until one has run, its sim is neither registered nor queued.
+        self._pending_requeues: set = set()
         self.logger.separator(f"{self.name} MANAGER STARTING")
 
     # --------------------------------------------------------------------------
@@ -100,6 +104,32 @@ class DDSimManager:
         await self.close()
 
     # --------------------------------------------------------------------------
+    def _requeue_later(self, sim_idx) -> None:
+        """Schedule add_sims_to_queue([sim_idx]) and track it until it has run,
+        so has_pending_work() does not see an idle campaign in between, and an
+        error in it is logged instead of lost."""
+        future = asyncio.ensure_future(self.add_sims_to_queue([sim_idx]))
+        self._pending_requeues.add(future)
+
+        def _done(f):
+            self._pending_requeues.discard(f)
+            if not f.cancelled() and f.exception() is not None:
+                self.logger.error(
+                    f"Re-queuing sim {sim_idx} failed: {f.exception()}",
+                    component=f"{self.name}-sim",
+                )
+
+        future.add_done_callback(_done)
+
+    def has_pending_work(self) -> bool:
+        """True while a sim is running, queued, or about to be re-queued."""
+        return bool(
+            self.registered_sims
+            or not self.sim_task_queue.empty()
+            or self._pending_requeues
+        )
+
+    # --------------------------------------------------------------------------
     def _on_sim_done(self, task: asyncio.Task, sim_idx) -> None:
         """
         Done-callback registered on every simulation task.
@@ -126,7 +156,7 @@ class DDSimManager:
                     f"Sim {sim_idx} cancelled for resources — re-queuing",
                     component=f"{self.name}-sim",
                 )
-                asyncio.ensure_future(self.add_sims_to_queue([sim_idx]))
+                self._requeue_later(sim_idx)
         else:
             # Task finished normally (or with an error) — may have beaten the
             # cancel, so clean up _perm_cancelled if it was marked.
@@ -143,7 +173,7 @@ class DDSimManager:
                         f"/{self.max_retries}, re-queuing): {exc}",
                         component=f"{self.name}-sim",
                     )
-                    asyncio.ensure_future(self.add_sims_to_queue([sim_idx]))
+                    self._requeue_later(sim_idx)
                 else:
                     self._retry_counts.pop(sim_idx, None)
                     self.failed_sims.add(sim_idx)
@@ -377,3 +407,27 @@ class DDSimManager:
 
         await run_workflow()
         await self.close()
+
+
+# ------------------------------------------------------------------------------
+async def run_replicas(replicas) -> None:
+    """Run every replica to the end.  If one fails, stop the others before the
+    error propagates: they share the engine, which the caller shuts down next.
+
+    Each replica's shutting_down is set first, so the sims its shutdown cancels
+    are not taken for resource cancels and re-queued.
+    """
+    if not replicas:
+        return
+    runs = [asyncio.ensure_future(r.start()) for r in replicas]
+    try:
+        done, _ = await asyncio.wait(runs, return_when=asyncio.FIRST_EXCEPTION)
+    finally:
+        for replica in replicas:
+            replica.shutting_down.set()
+        for run in runs:
+            run.cancel()
+        await asyncio.gather(*runs, return_exceptions=True)
+    for run in done:
+        if not run.cancelled() and run.exception() is not None:
+            raise run.exception()

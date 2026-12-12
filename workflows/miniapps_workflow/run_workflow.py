@@ -6,29 +6,9 @@ from pathlib import Path
 
 from radical.asyncflow import WorkflowEngine
 
+from ddsim.ddsim_manager import run_replicas
 from ddsim.util import load_config
 from workflows.miniapps_workflow.miniapps_workflow import MiniAppsWorkflow
-
-
-async def run_replicas(replicas) -> None:
-    """Run every replica to the end.  If one fails, stop the others before the
-    error propagates: they share the engine, which shuts down next.
-
-    Each replica's shutting_down is set first, so the sims its shutdown cancels
-    are not taken for resource cancels and re-queued.
-    """
-    runs = [asyncio.ensure_future(r.start()) for r in replicas]
-    try:
-        done, _ = await asyncio.wait(runs, return_when=asyncio.FIRST_EXCEPTION)
-    finally:
-        for replica in replicas:
-            replica.shutting_down.set()
-        for run in runs:
-            run.cancel()
-        await asyncio.gather(*runs, return_exceptions=True)
-    for run in done:
-        if not run.cancelled() and run.exception() is not None:
-            raise run.exception()
 
 
 async def run_miniapps(config_file: str) -> None:
@@ -88,6 +68,10 @@ async def run_miniapps(config_file: str) -> None:
     finally:
         await asyncio.gather(*[r.close() for r in replicas])
 
+        # the engine first: stopping telemetry while it still runs makes it
+        # emit to a closed processor ("Processor is already shutdown")
+        await asyncflow.shutdown()
+
         if telemetry is not None:
             try:
                 summary = telemetry.summary()
@@ -101,8 +85,6 @@ async def run_miniapps(config_file: str) -> None:
             except Exception as e:
                 print(f"Telemetry summary unavailable: {e}")
             await telemetry.stop()
-
-        await asyncflow.shutdown()
 
         pending = {t for t in asyncio.all_tasks() if t is not asyncio.current_task()}
         for t in pending:
