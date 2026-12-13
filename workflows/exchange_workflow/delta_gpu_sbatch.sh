@@ -79,6 +79,10 @@ echo ""
 # config.yaml's input and work_dir are relative to the config file, so the
 # tracked config is used as it is (it used to be rewritten here with sed -i).
 
+# OpenMM platform for the replicas and the exchange step when config.yaml leaves
+# `platform` empty: OpenCL on Delta's GPU nodes (override by exporting it first).
+export OPENMM_DEFAULT_PLATFORM="${OPENMM_DEFAULT_PLATFORM:-OpenCL}"
+
 # ── Run ───────────────────────────────────────────────────────────────────────
 DDSIM_BACKEND="${DDSIM_BACKEND:-dragon}"
 rm -f ddict_orc* asyncflow.session*.telemetry.jsonl 2>/dev/null || true

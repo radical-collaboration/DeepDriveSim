@@ -143,10 +143,26 @@ class TestConfig:
     def test_debug_is_read(self, tmp_path):
         assert make_workflow(tmp_path, debug=True).debug is True
 
-    def test_mixed_precision_only_on_gpu_platforms(self):
+    def test_mixed_precision_only_on_gpu_platforms(self, monkeypatch):
+        monkeypatch.delenv("OPENMM_DEFAULT_PLATFORM", raising=False)
         platform, props = md_common.platform_and_properties("CPU")
         assert platform.getName() == "CPU" and props == {}
         assert md_common.platform_and_properties(None) == (None, {})
+
+    def test_environment_names_the_platform_when_the_config_does_not(self, monkeypatch):
+        monkeypatch.setenv("OPENMM_DEFAULT_PLATFORM", "Reference")
+        platform, _ = md_common.platform_and_properties(None)
+        assert platform.getName() == "Reference"
+        platform, _ = md_common.platform_and_properties("CPU")  # the config wins
+        assert platform.getName() == "CPU"
+
+    def test_shipped_config_leaves_the_platform_to_the_node(self):
+        import yaml
+
+        cfg = yaml.safe_load((SRC / "config.yaml").read_text())
+        assert cfg["platform"] is None
+        sbatch = (SRC / "delta_gpu_sbatch.sh").read_text()
+        assert 'OPENMM_DEFAULT_PLATFORM="${OPENMM_DEFAULT_PLATFORM:-OpenCL}"' in sbatch
 
     def test_relative_paths_are_relative_to_the_config_file(self, tmp_path):
         config_file = tmp_path / "conf" / "config.yaml"

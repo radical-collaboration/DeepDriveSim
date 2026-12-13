@@ -19,7 +19,9 @@ top_file: ala_dipep.top
 #                                 # default: $GMXDATA/top, else the GROMACS module on Delta
 
 #----OpenMM----------------
-platform: OpenCL                # CUDA, OpenCL, CPU or Reference; empty: OpenMM picks the fastest
+# CUDA, OpenCL, CPU or Reference. Empty: $OPENMM_DEFAULT_PLATFORM if set (delta_gpu_sbatch.sh
+# sets OpenCL for Delta's GPU nodes), else the fastest platform that loads on the node.
+platform:
 
 gro_files:
   - md_temp_1.gro

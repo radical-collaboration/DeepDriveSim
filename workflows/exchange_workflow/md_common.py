@@ -24,8 +24,15 @@ def gromacs_top_dir(configured: str | None = None) -> str:
 
 
 def platform_and_properties(name: str | None) -> tuple:
-    """(Platform, properties) for Simulation(); name None lets OpenMM pick the
-    fastest available platform.  Mixed precision applies to GPU platforms only."""
+    """(Platform, properties) for Simulation().
+
+    The platform is the config's `platform`, else $OPENMM_DEFAULT_PLATFORM (set
+    by delta_gpu_sbatch.sh to OpenCL), else None: OpenMM picks the fastest
+    platform that loads on the node.  Mixed precision applies to GPU platforms
+    only; resolving the variable here (rather than leaving it to OpenMM) keeps
+    mixed precision when it names a GPU platform.
+    """
+    name = name or os.environ.get("OPENMM_DEFAULT_PLATFORM") or None
     if not name:
         return None, {}
     platform = Platform.getPlatformByName(name)
