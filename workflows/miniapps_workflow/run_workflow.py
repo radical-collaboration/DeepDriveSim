@@ -2,15 +2,66 @@
 import argparse
 import asyncio
 import os
+import sys
 from pathlib import Path
 
 from radical.asyncflow import WorkflowEngine
 
+from ddsim.ddsim_manager import run_replicas
 from ddsim.util import load_config
 from workflows.miniapps_workflow.miniapps_workflow import MiniAppsWorkflow
 
 
-async def run_miniapps(config_file: str) -> None:
+def run_report(replicas) -> tuple[str, int]:
+    """The per-replica sim counts and the run's exit code: 1 when sims failed and
+    none completed, else 0.  Printed, not logged: Dragon hides the logger."""
+    header = ("replica", "completed", "ran to end", "killed", "failed")
+    rows, totals = [], [0, 0, 0, 0]
+    for r in replicas:
+        done, ran = len(r.completed_sims), len(r.finished_sims)
+        counts = [done, ran, done - ran, len(r.failed_sims)]
+        totals = [a + b for a, b in zip(totals, counts)]
+        rows.append([r.name, *counts])
+    rows.append(["total", *totals])
+    widths = [max(len(str(x)) for x in col) for col in zip(header, *rows)]
+
+    def line(row):
+        first = str(row[0]).ljust(widths[0])
+        rest = (str(x).rjust(w) for x, w in zip(row[1:], widths[1:]))
+        return "  ".join([first, *rest])
+
+    completed, failed = totals[0], totals[3]
+    if failed and not completed:
+        result, code = f"FAILED: all {failed} sim(s) failed on every attempt", 1
+    elif failed:
+        result, code = f"{failed} sim(s) failed on every attempt", 0
+    else:
+        result, code = "OK", 0
+    text = "\n".join(
+        [
+            "MiniApps run report",
+            line(header),
+            *(line(r) for r in rows),
+            f"result: {result}",
+        ]
+    )
+    return text, code
+
+
+def resolve_home_dir(cfg: dict, config_file: str) -> Path:
+    """The output directory as an absolute path; a relative ``home_dir`` is
+    relative to the config file, so the run does not depend on the folder it is
+    started from.  Default: ~/MiniApps."""
+    value = cfg.get("home_dir")
+    if not value:
+        return Path.home() / "MiniApps"
+    path = Path(str(value)).expanduser()
+    if not path.is_absolute():
+        path = Path(config_file).resolve().parent / path
+    return path.resolve()
+
+
+async def run_miniapps(config_file: str) -> int:
     cfg = load_config(config_file)
     workflow_class = MiniAppsWorkflow
     backend = os.environ.get("DDSIM_BACKEND", "dragon")
@@ -48,7 +99,8 @@ async def run_miniapps(config_file: str) -> None:
             )
             print("Started Asyncflow telemetry ...")
 
-    home_dir = Path(cfg.get("home_dir", Path.home() / "MiniApps")).expanduser()
+    home_dir = resolve_home_dir(cfg, config_file)
+    print(f"Outputs: {home_dir}/<replica>")
 
     # --- Launch replicas ---
     replicas = [
@@ -63,9 +115,15 @@ async def run_miniapps(config_file: str) -> None:
     ]
 
     try:
-        await asyncio.gather(*[r.start() for r in replicas])
+        await run_replicas(replicas)
     finally:
         await asyncio.gather(*[r.close() for r in replicas])
+        report, exit_code = run_report(replicas)
+        print(f"\n{report}", flush=True)
+
+        # the engine first: stopping telemetry while it still runs makes it
+        # emit to a closed processor ("Processor is already shutdown")
+        await asyncflow.shutdown()
 
         if telemetry is not None:
             try:
@@ -81,8 +139,6 @@ async def run_miniapps(config_file: str) -> None:
                 print(f"Telemetry summary unavailable: {e}")
             await telemetry.stop()
 
-        await asyncflow.shutdown()
-
         pending = {t for t in asyncio.all_tasks() if t is not asyncio.current_task()}
         for t in pending:
             t.cancel()
@@ -92,10 +148,16 @@ async def run_miniapps(config_file: str) -> None:
             except (asyncio.CancelledError, Exception):
                 pass
 
+    n_failed = sum(len(r.failed_sims) for r in replicas)
+    if n_failed:
+        verdict = f"MiniApps workflow finished with {n_failed} failed sim(s)."
+    else:
+        verdict = "MiniApps workflow complete — no errors."
     print()
     print("=" * 60)
-    print("  MiniApps workflow complete — no errors.")
+    print(f"  {verdict}")
     print("=" * 60)
+    return exit_code
 
 
 if __name__ == "__main__":
@@ -112,4 +174,4 @@ if __name__ == "__main__":
 
     args = parser.parse_args()
 
-    asyncio.run(run_miniapps(args.config_file))
+    sys.exit(asyncio.run(run_miniapps(args.config_file)))

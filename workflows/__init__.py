@@ -11,11 +11,16 @@ large parameter spaces in scientific computing domains.
 
 
 def _optional_import(path, name):
+    """The workflow class, or None when an optional dependency is missing.
+
+    Only ImportError is caught: any other error in a workflow module is a bug
+    and is raised, not hidden behind a None.
+    """
     try:
         module = __import__(path, fromlist=[name])
-        return getattr(module, name)
-    except Exception:
+    except ImportError:
         return None
+    return getattr(module, name)
 
 
 DDMdWorkflow = _optional_import("workflows.ddmd_workflow.ddmd_workflow", "DDMdWorkflow")

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from radical.asyncflow import WorkflowEngine
 
+from ddsim.ddsim_manager import run_replicas
 from ddsim.util import load_config
 from workflows.ddmd_workflow.ddmd_workflow import DDMdWorkflow
 
@@ -57,9 +58,13 @@ async def run_ddmd(config_file: str) -> None:
     ]
 
     try:
-        await asyncio.gather(*[r.start() for r in replicas])
+        await run_replicas(replicas)
     finally:
         await asyncio.gather(*[r.close() for r in replicas])
+
+        # the engine first: stopping telemetry while it still runs makes it
+        # emit to a closed processor ("Processor is already shutdown")
+        await asyncflow.shutdown()
 
         if telemetry is not None:
             try:
@@ -74,8 +79,6 @@ async def run_ddmd(config_file: str) -> None:
             except Exception:
                 pass
             await telemetry.stop()
-
-        await asyncflow.shutdown()
 
         pending = {t for t in asyncio.all_tasks() if t is not asyncio.current_task()}
         if pending:
