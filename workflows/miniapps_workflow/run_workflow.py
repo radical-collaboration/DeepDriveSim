@@ -31,6 +31,19 @@ async def run_replicas(replicas) -> None:
             raise run.exception()
 
 
+def resolve_home_dir(cfg: dict, config_file: str) -> Path:
+    """The output directory as an absolute path; a relative ``home_dir`` is
+    relative to the config file, so the run does not depend on the folder it is
+    started from.  Default: ~/MiniApps."""
+    value = cfg.get("home_dir")
+    if not value:
+        return Path.home() / "MiniApps"
+    path = Path(str(value)).expanduser()
+    if not path.is_absolute():
+        path = Path(config_file).resolve().parent / path
+    return path.resolve()
+
+
 async def run_miniapps(config_file: str) -> None:
     cfg = load_config(config_file)
     workflow_class = MiniAppsWorkflow
@@ -69,7 +82,8 @@ async def run_miniapps(config_file: str) -> None:
             )
             print("Started Asyncflow telemetry ...")
 
-    home_dir = Path(cfg.get("home_dir", Path.home() / "MiniApps")).expanduser()
+    home_dir = resolve_home_dir(cfg, config_file)
+    print(f"Outputs: {home_dir}/<replica>")
 
     # --- Launch replicas ---
     replicas = [
