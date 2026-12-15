@@ -26,23 +26,21 @@ import json
 from collections import deque
 from pathlib import Path
 
-from openmm import CMMotionRemover, LangevinMiddleIntegrator, Platform
+from md_common import FRICTION_PER_PS, gromacs_top_dir, make_simulation
+from openmm import CMMotionRemover, LangevinMiddleIntegrator
 from openmm.app import (
     PME,
     DCDReporter,
     GromacsGroFile,
     GromacsTopFile,
     HBonds,
-    Simulation,
     StateDataReporter,
 )
 from openmm.unit import kelvin, kilojoules_per_mole, nanometer, picosecond, picoseconds
-from replica_signals import _FileSignal
+from replica_signals import RunStoppedError, _FileSignal
 
 KB_KJ = 0.008_314_462_175
-GROMACS_TOP_INCLUDE = (
-    "/sw/rh9.4/spack/v1.0.0/sw/linux-x86_64_v2/gromacs-2025.2-64mhcw3/share/gromacs/top"
-)
+GROMACS_TOP_INCLUDE = gromacs_top_dir()
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -74,7 +72,7 @@ def _state_json_path(work_dir: Path, rid: int) -> Path:
     return work_dir / f"state_{rid:04d}.jsonl"
 
 
-def _build_simulation(top_file, gro_file, target_temp, top_include_dir):
+def _build_simulation(top_file, gro_file, target_temp, top_include_dir, platform=None):
     gro = GromacsGroFile(str(gro_file))
     top = GromacsTopFile(
         str(top_file),
@@ -87,10 +85,9 @@ def _build_simulation(top_file, gro_file, target_temp, top_include_dir):
         constraints=HBonds,
     )
     integrator = LangevinMiddleIntegrator(
-        target_temp * kelvin, 0.5 / picosecond, 0.002 * picoseconds
+        target_temp * kelvin, FRICTION_PER_PS / picosecond, 0.002 * picoseconds
     )
-    platform = Platform.getPlatformByName("OpenCL")
-    sim = Simulation(top.topology, system, integrator, platform, {"Precision": "mixed"})
+    sim = make_simulation(top.topology, system, integrator, platform)
     return sim, system, gro
 
 
@@ -157,6 +154,7 @@ async def run_simulation(
     dcd_report_interval: int = 100,
     stat_report_interval: int = 100,
     top_include_dir: str = GROMACS_TOP_INCLUDE,
+    platform: str | None = None,
 ) -> dict:
     """
     Run one replica for all exchange cycles without exiting.
@@ -178,12 +176,15 @@ async def run_simulation(
 
     # Build OpenMM objects once — reused across all cycles
     simulation, system, gro = _build_simulation(
-        top_file, gro_file, target_temp, top_include_dir
+        top_file, gro_file, target_temp, top_include_dir, platform
     )
     n_dof = _get_dof(system)
 
     # ── Cycle 0: initialise + equilibrate ─────────────────────────────────────
     if start_cycle == 0:
+        # a fresh run: drop this replica's state records from an earlier run,
+        # which exchange.py would otherwise read as this run's
+        _state_json_path(work_dir, rid).unlink(missing_ok=True)
         simulation.context.setPositions(gro.positions)
         simulation.minimizeEnergy()
         # ONLY call to setVelocitiesToTemperature in the entire workflow.
@@ -205,6 +206,8 @@ async def run_simulation(
         total_equil = 0
 
         while total_equil < max_equil_steps:
+            if ready_events[rid].stopped():
+                raise RunStoppedError(f"replica {rid} stopped during equilibration")
             await loop.run_in_executor(None, simulation.step, check_interval)
             total_equil += check_interval
 
@@ -244,6 +247,8 @@ async def run_simulation(
     final_temp = target_temp
 
     for cycle in range(start_cycle, max_exchange_cycles):
+        if ready_events[rid].stopped():
+            raise RunStoppedError(f"replica {rid} stopped before cycle {cycle}")
         # Reporters remain attached from before — no need to re-attach.
         # DCDReporter naturally appends to the open file.
 

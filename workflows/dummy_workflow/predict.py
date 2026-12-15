@@ -58,8 +58,13 @@ async def evaluate_npz_file(file: Path, model) -> float:
     return mse_eval
 
 
-async def evaluate_simulation(sim_dir: Path, model) -> float:
-    """Evaluate a single simulation directory asynchronously."""
+async def evaluate_simulation(sim_dir: Path, model):
+    """Evaluate a single simulation directory; None when it has no output to score.
+
+    A running sim's files may have been moved to train/ and val/ by train.py:
+    with nothing to evaluate it is left unscored, not scored 0 (which is below
+    any threshold and got the sim cancelled).
+    """
     # tasks = []
     mses = []
     for file in sim_dir.iterdir():
@@ -70,7 +75,7 @@ async def evaluate_simulation(sim_dir: Path, model) -> float:
 
     # mses = await asyncio.gather(*tasks)
     mses = [m for m in mses if m is not None]
-    return float(np.mean(mses)) if mses else 0
+    return float(np.mean(mses)) if mses else None
 
 
 async def predict(model_filename: str, sim_output_dir: str, output_file: str) -> None:
@@ -95,8 +100,9 @@ async def predict(model_filename: str, sim_output_dir: str, output_file: str) ->
         sim_dir = sim_output_dir / sim_tag
         if sim_dir.is_dir():
             # tasks.append((sim_tag, evaluate_simulation(sim_dir, model, sem)))
-            eval = await evaluate_simulation(sim_dir, model)
-            results[sim_tag] = eval
+            score = await evaluate_simulation(sim_dir, model)
+            if score is not None:  # unscored sims are not cancelled
+                results[sim_tag] = score
     #
     #         eval_results.append(eval)
 

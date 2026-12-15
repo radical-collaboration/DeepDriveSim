@@ -37,7 +37,8 @@ from pathlib import Path
 from typing import Optional
 
 import numpy as np
-from openmm import LangevinMiddleIntegrator, Platform
+from md_common import FRICTION_PER_PS, gromacs_top_dir, make_simulation
+from openmm import LangevinMiddleIntegrator
 from openmm.app import (
     PME,
     GromacsGroFile,
@@ -48,9 +49,7 @@ from openmm.app import (
 from openmm.unit import kelvin, nanometer, picosecond, picoseconds
 
 KB_KJ = 0.008_314_462_175
-GROMACS_TOP_INCLUDE = (
-    "/sw/rh9.4/spack/v1.0.0/sw/linux-x86_64_v2/gromacs-2025.2-64mhcw3/share/gromacs/top"
-)
+GROMACS_TOP_INCLUDE = gromacs_top_dir()
 
 
 # ── I/O helpers ───────────────────────────────────────────────────────────────
@@ -75,6 +74,7 @@ def _load_replica_states(
     poten: dict[int, float] = {}
     temp: dict[int, float] = {}
     for rid in ex_list:
+        last_line = None  # per replica: never another replica's record
         path = _state_json_path(work_dir, rid)
         if not path.exists():
             raise FileNotFoundError(
@@ -221,6 +221,7 @@ def _do_coordinate_swap(
     top_file: Path,
     gro_file: Path,
     top_include_dir: str = GROMACS_TOP_INCLUDE,
+    platform: str | None = None,
 ) -> None:
     """
     Load all replica checkpoints, swap coordinates for accepted pairs,
@@ -253,12 +254,9 @@ def _do_coordinate_swap(
     simulations: dict[int, Simulation] = {}
     for rid in ex_list:
         integrator = LangevinMiddleIntegrator(
-            temp[rid] * kelvin, 1 / picosecond, 0.002 * picoseconds
+            temp[rid] * kelvin, FRICTION_PER_PS / picosecond, 0.002 * picoseconds
         )
-        platform = Platform.getPlatformByName("OpenCL")
-        sim = Simulation(
-            top.topology, system, integrator, platform, {"Precision": "mixed"}
-        )
+        sim = make_simulation(top.topology, system, integrator, platform)
         sim.loadCheckpoint(str(_checkpoint_path(work_dir, rid)))
         simulations[rid] = sim
         print(f"[exchange] loaded checkpoint replica {rid}", flush=True)
@@ -298,6 +296,7 @@ def run_exchange(
     gro_file: Path,
     *,
     top_include_dir: str = GROMACS_TOP_INCLUDE,
+    platform: str | None = None,
     verbose: bool = False,
 ) -> dict:
     """
@@ -326,6 +325,7 @@ def run_exchange(
             top_file,
             gro_file,
             top_include_dir,
+            platform,
         )
     else:
         # No swaps accepted — still re-save all checkpoints so simulation.py
@@ -340,6 +340,7 @@ def run_exchange(
             top_file,
             gro_file,
             top_include_dir,
+            platform,
         )
 
     log = {

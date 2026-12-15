@@ -7,7 +7,6 @@ import numpy as np
 import pytest
 
 pytest.importorskip("radical.asyncflow", reason="radical.asyncflow not installed")
-pytest.importorskip("rose", reason="ROSE not installed")
 from workflows.dummy_workflow.dummy_workflow import DummyWorkflow
 
 
