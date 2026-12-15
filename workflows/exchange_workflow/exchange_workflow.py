@@ -58,6 +58,7 @@ import asyncio
 from pathlib import Path
 
 from exchange import run_exchange
+from md_common import gromacs_top_dir
 from replica_signals import ReplicaSignalSet
 from simulation import run_simulation
 
@@ -74,8 +75,17 @@ class ExchangeWorkflow(DDSimManager):
 
         self.config = kwargs.get("config")
         self.workflow_id = "exchange_workflow"
+        self.debug = bool(self.config.get("debug", False))
 
-        self.task_types = list(self.config["tasks"].keys())
+        # A replica cannot rejoin mid-run: the others wait for it at the next
+        # exchange, and a re-run would start over from equilibration.  So a
+        # failed replica is not re-run; it stops the workflow (see start()).
+        self.max_retries = 0
+
+        # OpenMM platform (None: OpenMM picks the fastest available) and the
+        # GROMACS force-field directory the topology #includes.
+        self.platform = self.config.get("platform") or None
+        self.top_include_dir = gromacs_top_dir(self.config.get("gromacs_top_dir"))
 
         # One long-running task per replica; no resource competition with exchange.
         self.sim_batch_size = float("inf")
@@ -138,6 +148,8 @@ class ExchangeWorkflow(DDSimManager):
         replica_gro = self.replica_gro
         replica_temps = self.replica_temps
         top_file = self.top_file
+        top_include_dir = self.top_include_dir
+        platform = self.platform
         work_dir = self.work_dir
         start_cycle = self.start_cycle
         max_equil = self.max_equil_steps
@@ -170,6 +182,8 @@ class ExchangeWorkflow(DDSimManager):
                 resume_events=resume_events,
                 max_equil_steps=max_equil,
                 production_steps=prod_steps,
+                top_include_dir=top_include_dir,
+                platform=platform,
             )
 
         self.simulation = md_simulation
@@ -220,6 +234,8 @@ class ExchangeWorkflow(DDSimManager):
                         work_dir=self.work_dir,
                         top_file=self.top_file,
                         gro_file=gro_ref,
+                        top_include_dir=self.top_include_dir,
+                        platform=self.platform,
                         verbose=self.debug,
                     ),
                 )
@@ -270,16 +286,14 @@ class ExchangeWorkflow(DDSimManager):
             )
 
     async def add_sims_to_queue(self, sim_ids: list[str]):
-        """Re-queue sims cancelled to free resources (should not occur normally)."""
+        """Re-queue replicas under the same index (not used: max_retries is 0).
+
+        It used to give each re-run a new index MD_n; retries are counted per
+        index, so max_retries never applied and a failing replica re-ran
+        forever, from equilibration, while the others waited.
+        """
         for sim_idx in sim_ids:
-            inputs = self.sim_inputs.get(sim_idx, {})
-            rid = inputs.get("rid", int(sim_idx.split("_")[-1]))
-            n = self.all_sims.get("MD", 0)
-            new_idx = f"MD_{n}"
-            self.all_sims["MD"] = n + 1
-            new_inputs = {"sim_idx": new_idx, "rid": rid}
-            await self.sim_task_queue.put(new_inputs)
-            self.sim_inputs[new_idx] = new_inputs
+            await self.sim_task_queue.put(self.sim_inputs[sim_idx])
 
     # ──────────────────────────────────────────────────────────────────────────
     # Lifecycle
@@ -315,12 +329,16 @@ class ExchangeWorkflow(DDSimManager):
                         f"{len(self.registered_sims)} replica(s) running",
                         component=self.name,
                     )
+                self._raise_if_stuck()
                 if self.call_finalize_results:
                     await self.finalize_results()
                 await asyncio.sleep(1)
 
         finally:
             self.shutting_down.set()
+            # replicas run where cancelling their task may not reach (a worker
+            # thread or process): tell them to stop through the signal files
+            self.signals.stop()
             submit_task.cancel()
             try:
                 await submit_task
@@ -342,6 +360,21 @@ class ExchangeWorkflow(DDSimManager):
                 )
 
         self.logger.separator("DDSim MANAGER FINISHED")
+
+    def _raise_if_stuck(self) -> None:
+        """Stop the run when it can no longer finish: the exchange loop failed
+        (replicas would wait on their resume signal forever) or a replica
+        failed (the exchange loop would wait for it forever)."""
+        task = self._exchange_task
+        if task is not None and task.done() and not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                raise RuntimeError(f"exchange loop failed: {exc}") from exc
+        if self.failed_sims:
+            raise RuntimeError(
+                f"replica(s) {sorted(self.failed_sims)} failed; the exchange "
+                "cannot continue without them"
+            )
 
     async def finalize_results(self):
         """

@@ -10,8 +10,21 @@ from ddsim.util import load_config
 from workflows.exchange_workflow.exchange_workflow import ExchangeWorkflow
 
 
+def _resolve_paths(cfg: dict, config_file: str) -> dict:
+    """Make relative input / work_dir / gromacs_top_dir paths relative to the
+    config file, so the workflow runs from any directory."""
+    base = Path(config_file).resolve().parent
+    for key in ("input", "work_dir", "gromacs_top_dir"):
+        value = cfg.get(key)
+        if value and not Path(value).expanduser().is_absolute():
+            cfg[key] = str(base / value)
+        elif value:
+            cfg[key] = str(Path(value).expanduser())
+    return cfg
+
+
 async def run_exchange(config_file: str) -> None:
-    cfg = load_config(config_file)
+    cfg = _resolve_paths(load_config(config_file), config_file)
     backend = os.environ.get("DDSIM_BACKEND", "dragon")
 
     # --- Build backend and asyncflow ---
@@ -53,6 +66,10 @@ async def run_exchange(config_file: str) -> None:
     try:
         await workflow.start()
     finally:
+        # ExchangeWorkflow.close() calls asyncflow.shutdown() internally: the
+        # engine first, then telemetry ("Processor is already shutdown").
+        await workflow.close()
+
         if telemetry is not None:
             try:
                 summary = telemetry.summary()
@@ -66,9 +83,6 @@ async def run_exchange(config_file: str) -> None:
             except Exception:
                 pass
             await telemetry.stop()
-
-        # ExchangeWorkflow.close() calls asyncflow.shutdown() internally.
-        await workflow.close()
 
 
 if __name__ == "__main__":

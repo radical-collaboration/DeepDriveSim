@@ -5,7 +5,7 @@
 debug: false
 # engine: dragon  # use DDSIM_BACKEND env var instead
 num_replicas: 4
-home_dir:      "MiniApps"
+home_dir:      "MiniApps"   # outputs; a relative path is relative to this file
 telemetry:     true
 telemetry_dir: "telemetry-output"
 
@@ -14,7 +14,6 @@ max_total_sims:           30    # hard cap on total sims including AI-seeded one
 sims_per_selection:       2     # new sims added per selection round
 max_sim_batch:            4
 training_cores:           1
-free_resources_for_train: true
 miniapps_data_ready:      2     # fire on_ready (signal downstream workflows) once this many sims complete
                                 # (counts both normally-finished and prediction-cancelled sims);
                                 # does not trigger training (see train_every_n_sims)
@@ -24,7 +23,7 @@ sleep_time:               5     # monitor poll interval (s); keep << sim duratio
 gpus_per_node:            4     # total GPUs on the node (Dragon only)
 gpu_id:                   0     # GPU reserved for this replica's training/inference (Dragon only)
                                 # set per-replica: 0 for replica 0, 1 for replica 1, etc.
-free_resources_for_train: true  # cancels sims to free CPU slots (Concurrent only; no effect on Dragon)
+free_resources_for_train: true  # cancels sims to free CPU slots (Concurrent only; ignored on Dragon)
 phase:                    0
 num_step:                 500   # ~5–15 s per sim on CPU; must exceed sleep_time so sims are running at first poll
 num_epochs:               100

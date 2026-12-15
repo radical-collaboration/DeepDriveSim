@@ -10,7 +10,8 @@ from pathlib import Path
 import numpy as np
 
 VAL_SPLIT = 0.5
-MIN_TRAIN_SIZE = 1
+MIN_TRAIN_SIZE = 1  # sim directories with output needed before training
+MAX_TRAIN_FILES = 10  # training files loaded per run, to keep it short
 MIN_NUM_TO_PREDICT = 1
 
 
@@ -20,15 +21,15 @@ async def async_iterdir(path: Path):
 
 
 async def check_sim_dir(sim_output_dir: Path):
-    files = []
+    """True once at least MIN_TRAIN_SIZE sim directories hold an output file."""
     count = 0
     for sim_dir in await async_iterdir(sim_output_dir):
-        count += 1
-        if count == MIN_TRAIN_SIZE:
-            return True
-        if sim_dir.is_dir():
-            files += [f.name for f in await async_iterdir(sim_dir)]
-
+        if not sim_dir.is_dir():
+            continue
+        if any(f.suffix == ".npz" for f in await async_iterdir(sim_dir)):
+            count += 1
+            if count >= MIN_TRAIN_SIZE:
+                return True
     return False
 
 
@@ -101,13 +102,13 @@ async def train(
 
     X_all, y_all = [], []
 
-    count = 0
     for file in await async_iterdir(train_dir):
-        count += 1
-        # Avoid long iteration when there are many files.
-        if count == MIN_TRAIN_SIZE:
+        # Avoid long iteration when there are many files: stop once enough
+        # files are loaded (the check used to run before the first load, so
+        # with MIN_TRAIN_SIZE = 1 nothing was ever loaded and no model fitted).
+        if len(X_all) >= MAX_TRAIN_FILES:
             break
-        if file.is_file():
+        if file.is_file() and file.suffix == ".npz":
             print(f"Using data from {file} for training")
             try:
                 data = await to_thread(np.load, file)
