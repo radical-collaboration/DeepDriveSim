@@ -81,3 +81,27 @@ class TestNoCompletedSim:
         with pytest.raises(StageFailedError, match="no simulation of iteration 2"):
             asyncio.run(wf.train_model())
         assert wf.iteration == 1  # not counted as a training iteration
+
+
+class TestRestartPdb:
+    def test_restart_pdb_is_complete_when_write_pdb_returns(self, tmp_path):
+        """The next sim reads the restart PDB at once: it must hold every atom
+        (an unclosed MDAnalysis writer left 406 of 504 on disk)."""
+        mda = pytest.importorskip("MDAnalysis", reason="MDAnalysis not installed")
+        from pathlib import Path
+
+        from workflows.ddmd_workflow.data.api import DeepDriveMD_API
+
+        src = (
+            Path(__file__).parents[2]
+            / "workflows/ddmd_workflow/data/bba/system/1FME-unfolded.pdb"
+        )
+        uni = mda.Universe(str(src))
+        dcd = tmp_path / "run.dcd"
+        with mda.Writer(str(dcd), uni.atoms.n_atoms) as w:
+            for _ in range(3):
+                w.write(uni.atoms)
+        out = tmp_path / "restart.pdb"
+        DeepDriveMD_API.write_pdb(out, src, dcd, 1)
+        n_atoms = sum(1 for line in open(out) if line.startswith("ATOM"))
+        assert n_atoms == uni.atoms.n_atoms

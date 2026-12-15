@@ -194,8 +194,9 @@ class DeepDriveMD_API:
         # below raise StopIteration in training, the agent and aggregation.
         suffixes = (data_file_suffix, traj_file_suffix, structure_file_suffix)
         filtered_dirs = filter(
-            lambda p: p.is_dir()
-            and all(any(p.glob(f"*{suffix}")) for suffix in suffixes),
+            lambda p: (
+                p.is_dir() and all(any(p.glob(f"*{suffix}")) for suffix in suffixes)
+            ),
             run_dirs,
         )
         # Sort by deepdrivemd iteration and sim task id
@@ -421,5 +422,8 @@ class DeepDriveMD_API:
             str(input_pdb_file), str(traj_file), in_memory=in_memory
         )
         u.trajectory[frame]
-        PDB = MDAnalysis.Writer(str(output_pdb_file))
-        PDB.write(u.atoms)
+        # Closed before returning: the next iteration's sim reads this file right
+        # away, and an unclosed writer left its end in the buffer (406 of 504
+        # atoms), so OpenMM found a cut-off residue ("No template found").
+        with MDAnalysis.Writer(str(output_pdb_file)) as PDB:
+            PDB.write(u.atoms)
