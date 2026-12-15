@@ -108,8 +108,9 @@ echo "── Step 4: DeepDriveSim [dragon] (editable) ──"
 # ── 5. radical.asyncflow + rhapsody ──────────────────────────────────────────
 echo ""
 echo "── Step 5: radical.asyncflow + rhapsody ──"
-"${PIP}" install -q --force-reinstall "radical.asyncflow>=0.8"
-"${PIP}" install -q --force-reinstall "rhapsody-py[dragon,telemetry]"
+# one command, so pip resolves every package's version limits together
+# (--force-reinstall upgraded psutil past psij-python's limit)
+"${PIP}" install -q "radical.asyncflow>=0.8" "rhapsody-py[dragon,telemetry]>=0.7"
 "${PIP}" install -q matplotlib
 
 # ── 6. Verify ─────────────────────────────────────────────────────────────────
