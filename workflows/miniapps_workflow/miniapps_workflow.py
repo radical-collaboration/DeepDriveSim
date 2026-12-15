@@ -64,8 +64,13 @@ class MiniAppsWorkflow(DDSimManager):
         )
         self._sims_at_last_train = 0
 
-        _home_base = Path(
-            kwargs.get("home_dir", cfg.get("home_dir", Path.home() / "MiniApps"))
+        # Absolute, so the task commands do not depend on the folder a task is
+        # started in: Dragon does not start tasks in the launcher's folder, and a
+        # relative path made sims and training use different directories.
+        _home_base = (
+            Path(kwargs.get("home_dir", cfg.get("home_dir", Path.home() / "MiniApps")))
+            .expanduser()
+            .resolve()
         )
         self.home_dir = self._ensure_dir(_home_base / self.name)
         self.clean_dir(self.home_dir)

@@ -762,3 +762,47 @@ class TestRunReplicas:
                 await asyncio.sleep(0)
 
         await run_replicas([Done(), Done()])
+
+
+# ---------------------------------------------------------------------------
+# Group: output paths are absolute (Dragon starts tasks in another folder)
+# ---------------------------------------------------------------------------
+
+
+class TestAbsolutePaths:
+    def test_relative_home_dir_becomes_absolute(self, tmp_path, monkeypatch):
+        from workflows.miniapps_workflow.miniapps_workflow import MiniAppsWorkflow
+
+        monkeypatch.chdir(tmp_path)
+        w = MiniAppsWorkflow(
+            config={"total_num_sim": 2},
+            asyncflow=MagicMock(),
+            name="r1",
+            home_dir="MiniApps",
+        )
+        assert w.home_dir == tmp_path.resolve() / "MiniApps" / "r1"
+        w.completed_sims.add(0)
+        for cmd in (
+            w._sim_cmd(0),
+            w._training_cmd(),
+            w._prediction_cmd(),
+            w._selection_cmd(),
+        ):
+            for arg in ("--data_root_dir", "--model_dir", "--output_dir"):
+                if arg in cmd:
+                    value = cmd.split(arg)[1].split()[0]
+                    assert Path(value).is_absolute(), (arg, cmd)
+
+    def test_launcher_resolves_relative_to_config_file(self, tmp_path, monkeypatch):
+        from workflows.miniapps_workflow.run_workflow import resolve_home_dir
+
+        cfg_file = tmp_path / "conf" / "config.yaml"
+        cfg_file.parent.mkdir()
+        monkeypatch.chdir(tmp_path)  # started from another folder
+        assert resolve_home_dir({"home_dir": "MiniApps"}, str(cfg_file)) == (
+            tmp_path.resolve() / "conf" / "MiniApps"
+        )
+        assert resolve_home_dir({"home_dir": "/scratch/x"}, str(cfg_file)) == Path(
+            "/scratch/x"
+        )
+        assert resolve_home_dir({}, str(cfg_file)) == Path.home() / "MiniApps"

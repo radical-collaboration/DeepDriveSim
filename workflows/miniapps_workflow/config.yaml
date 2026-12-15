@@ -5,7 +5,7 @@
 debug: false
 # engine: dragon  # use DDSIM_BACKEND env var instead
 num_replicas: 4
-home_dir:      "MiniApps"
+home_dir:      "MiniApps"   # outputs; a relative path is relative to this file
 telemetry:     true
 telemetry_dir: "telemetry-output"
 
