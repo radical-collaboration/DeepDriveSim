@@ -170,7 +170,7 @@ class DDSimManager:
                     self._retry_counts[sim_idx] = retries + 1
                     self.logger.warning(
                         f"Sim {sim_idx} failed (attempt {retries + 1}"
-                        f"/{self.max_retries}, re-queuing): {exc}",
+                        f"/{self.max_retries + 1}, re-queuing): {exc}",
                         component=f"{self.name}-sim",
                     )
                     self._requeue_later(sim_idx)

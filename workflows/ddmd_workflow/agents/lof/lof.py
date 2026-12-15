@@ -193,6 +193,16 @@ def get_extrinsic_score(
     return extrinsic_scores, extrinsic_inds
 
 
+def frames_per_h5_file(h5_file: PathLike) -> int:
+    """Frames in one MD run's HDF5 file.  The virtual HDF5 file the agent reads
+    stacks the sampled files, each with as many frames as the first file
+    (data.utils.concatenate_virtual_h5)."""
+    import h5py  # type: ignore[import]
+
+    with h5py.File(h5_file, "r") as f:
+        return int(f[next(iter(f.keys()))].shape[0])
+
+
 def generate_outliers(
     md_data: Dict[str, List[str]],
     sampled_h5_files: List[str],
@@ -214,6 +224,18 @@ def generate_outliers(
         h5_file: all_h5_files.index(h5_file) for h5_file in sampled_h5_files
     }
 
+    # An outlier index counts frames across the stacked sampled files: take
+    # the frames per file from the data, not from cfg.n_traj_frames, which had
+    # to match the MD settings by hand (100 against 10 frames per run sent
+    # every restart to a frame past the end of its trajectory).
+    n_frames = frames_per_h5_file(sampled_h5_files[0])
+    if cfg.n_traj_frames != n_frames:
+        print(
+            f"n_traj_frames is {cfg.n_traj_frames} but the MD runs hold"
+            f" {n_frames} frames each: using {n_frames}",
+            flush=True,
+        )
+
     # Collect outlier metadata used to create PDB files down stream
     outliers = []
     for outlier_ind, intrinsic_score, extrinsic_score in zip(
@@ -222,7 +244,7 @@ def generate_outliers(
         extrinsic_scores,  # type: ignore[arg-type, misc]
     ):
         # divmod returns a tuple of quotient and remainder
-        sampled_index, frame = divmod(outlier_ind, cfg.n_traj_frames)  # type: ignore[operator]
+        sampled_index, frame = divmod(int(outlier_ind), n_frames)
         # Need to remap subsampled h5_file index back to all md_data
         all_index = h5_sample_ind_to_all[sampled_h5_files[sampled_index]]
 

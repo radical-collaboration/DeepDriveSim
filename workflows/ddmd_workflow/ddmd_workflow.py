@@ -414,6 +414,14 @@ class DDMdWorkflow(DDSimManager):
     # --------------------------------------------------------------------------
     async def train_model(self):
         """Execute one training iteration: aggregate, train, select best model."""
+        if not self.completed_sims:
+            # every sim of this iteration failed (on every attempt): training
+            # would find no MD data
+            raise StageFailedError(
+                f"{self.name}: no simulation of iteration {self.stage_idx + 1}"
+                f" completed ({len(self.failed_sims)} failed on every attempt);"
+                " see their .stderr files in the asyncflow session directory"
+            )
         self.iteration += 1
         if self.debug:
             self.logger.task_started(f"Iteration {self.iteration}", component=self.name)
