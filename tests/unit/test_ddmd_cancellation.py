@@ -218,3 +218,27 @@ def test_wrapper_defaults_exist():
     for name in ("delta_tf_gpu_wrapper.sh", "delta_tf_cpu_wrapper.sh"):
         assert f'"{name}"' in source
         assert (here / name).is_file()
+
+
+@pytest.mark.parametrize("name", ["delta_tf_gpu_wrapper.sh", "delta_tf_cpu_wrapper.sh"])
+@pytest.mark.parametrize("pyver", ["python3.11", "python3.13"])
+def test_wrapper_finds_nvidia_libs_for_any_python(tmp_path, name, pyver):
+    """The wrappers put the venv's bundled nvidia libs on LD_LIBRARY_PATH whatever
+    the venv's Python version (they hard-coded python3.11)."""
+    import subprocess
+
+    import workflows.ddmd_workflow.ddmd_workflow as mod
+
+    wrapper = Path(mod.__file__).parent / name
+    venv = tmp_path / "ve"
+    nvidia = venv / "lib" / pyver / "site-packages" / "nvidia"
+    (nvidia / "cudnn" / "lib").mkdir(parents=True)
+    (venv / "bin").mkdir()
+    python = venv / "bin" / "python"
+    python.write_text('#!/bin/sh\necho "$LD_LIBRARY_PATH"\n')
+    python.chmod(0o755)
+    out = subprocess.run(
+        ["bash", str(wrapper), str(python)], capture_output=True, text=True, check=True
+    )
+    assert f"{nvidia}/cudnn/lib" in out.stdout
+    assert "WARNING" not in out.stderr
