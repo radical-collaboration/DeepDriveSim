@@ -453,11 +453,19 @@ class MiniAppsWorkflow(DDSimManager):
 
     async def close(self):
         # Temporary cleanup to test campaign manager and aid Disk quota exceeded.
-        # A run that did not finish (it failed or was stopped) keeps its outputs
-        # for debugging: finalize_results sets run_workflow False only at the end.
+        # A run that did not finish (it failed or was stopped), or whose sims
+        # failed on every attempt, keeps its outputs for debugging:
+        # finalize_results sets run_workflow False only at the end.
         if self.run_workflow:
             self.logger.info(
                 f"Run did not finish: keeping {self.home_dir}", component=self.name
+            )
+            return
+        if self.failed_sims:
+            self.logger.info(
+                f"{len(self.failed_sims)} sim(s) failed on every attempt: "
+                f"keeping {self.home_dir}",
+                component=self.name,
             )
             return
         if self.home_dir.exists():

@@ -806,3 +806,62 @@ class TestAbsolutePaths:
             "/scratch/x"
         )
         assert resolve_home_dir({}, str(cfg_file)) == Path.home() / "MiniApps"
+
+
+# ---------------------------------------------------------------------------
+# Group: the run report and exit code; failed sims keep the outputs
+# ---------------------------------------------------------------------------
+
+
+def _counts(name, completed=(), finished=(), failed=()):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        name=name,
+        completed_sims=set(completed),
+        finished_sims=set(finished),
+        failed_sims=set(failed),
+    )
+
+
+class TestRunReport:
+    def test_all_ok(self):
+        from workflows.miniapps_workflow.run_workflow import run_report
+
+        text, code = run_report([_counts("min1", range(10), range(7))])
+        assert code == 0
+        assert "result: OK" in text
+        assert text.splitlines()[2].split() == ["min1", "10", "7", "3", "0"]
+
+    def test_some_failed(self):
+        from workflows.miniapps_workflow.run_workflow import run_report
+
+        text, code = run_report(
+            [
+                _counts("min1", range(8), range(8), {8, 9}),
+                _counts("min2", range(10), range(10)),
+            ]
+        )
+        assert code == 0
+        assert "result: 2 sim(s) failed on every attempt" in text
+        assert text.splitlines()[-2].split() == ["total", "18", "18", "0", "2"]
+
+    def test_every_sim_failed_exits_1(self):
+        from workflows.miniapps_workflow.run_workflow import run_report
+
+        text, code = run_report([_counts("min1", failed=range(10))])
+        assert code == 1
+        assert "FAILED: all 10 sim(s) failed on every attempt" in text
+
+
+class TestCloseKeepsFailedOutputs:
+    def test_failed_sims_keep_home_dir(self, workflow):
+        workflow.run_workflow = False
+        workflow.failed_sims.add(3)
+        asyncio.run(workflow.close())
+        assert workflow.home_dir.exists()
+
+    def test_clean_finish_removes_home_dir(self, workflow):
+        workflow.run_workflow = False
+        asyncio.run(workflow.close())
+        assert not workflow.home_dir.exists()
