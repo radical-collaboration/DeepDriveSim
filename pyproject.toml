@@ -19,8 +19,6 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.9",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -36,7 +34,7 @@ maintainers = [
     {name = "Mariya Goliyad", email = "mariya.goliyad@rutgers.edu"},
 ]
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 
 [tool.setuptools.dynamic]
 version = {file = "VERSION"}
@@ -90,7 +88,7 @@ doc = [
 
 [tool.ruff]
 line-length = 88
-target-version = "py39"
+target-version = "py311"
 fix = true
 exclude = [
     # Legacy ddmd subdirectories — not actively maintained

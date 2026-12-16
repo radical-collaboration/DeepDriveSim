@@ -20,14 +20,14 @@ def run_report(replicas) -> tuple[str, int]:
     for r in replicas:
         done, ran = len(r.completed_sims), len(r.finished_sims)
         counts = [done, ran, done - ran, len(r.failed_sims)]
-        totals = [a + b for a, b in zip(totals, counts)]
+        totals = [a + b for a, b in zip(totals, counts, strict=True)]
         rows.append([r.name, *counts])
     rows.append(["total", *totals])
-    widths = [max(len(str(x)) for x in col) for col in zip(header, *rows)]
+    widths = [max(len(str(x)) for x in col) for col in zip(header, *rows, strict=True)]
 
     def line(row):
         first = str(row[0]).ljust(widths[0])
-        rest = (str(x).rjust(w) for x, w in zip(row[1:], widths[1:]))
+        rest = (str(x).rjust(w) for x, w in zip(row[1:], widths[1:], strict=True))
         return "  ".join([first, *rest])
 
     completed, failed = totals[0], totals[3]
