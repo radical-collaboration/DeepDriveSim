@@ -23,6 +23,26 @@ def _load_camp_config(config_file) -> dict:
     return {}
 
 
+def _check_cancellation_supported(camp_cfg: dict) -> None:
+    """Refuse enable_cancellation: there is no per-sim score to cancel on yet.
+
+    The LOF agent writes outlier frames (trajectory, frame, LOF score) that seed
+    the next iteration; it does not score each running sim, so cancel_sims()
+    would never cancel anything and a run with the option on would only appear
+    to use it.
+    """
+    if camp_cfg.get("enable_cancellation", False):
+        raise ValueError(
+            "enable_cancellation is not supported yet for the DDMD workflow: the "
+            "LOF agent produces outlier frames, not a score per simulation. "
+            "Set enable_cancellation: false."
+        )
+
+
+class StageFailedError(RuntimeError):
+    """A training or agent stage failed on every attempt."""
+
+
 class DDMdWorkflow(DDSimManager):
     """DeepDriveMD workflow: orchestrates MD simulations, ML training,
     aggregation, model selection, and agent-based inference stages.
@@ -47,18 +67,19 @@ class DDMdWorkflow(DDSimManager):
         camp_cfg = (
             _load_camp_config(kwargs["camp_config"]) if "camp_config" in kwargs else {}
         )
+        _check_cancellation_supported(camp_cfg)
         _here = Path(__file__).parent
         config = camp_cfg.get("ddsim_config") or kwargs.get("config")
         self.debug = camp_cfg.get("debug", kwargs.get("debug", False))
         self.tf_gpu_wrapper = (
             camp_cfg.get("tf_gpu_wrapper")
             or kwargs.get("tf_gpu_wrapper")
-            or str(_here / "tf_gpu_wrapper.sh")
+            or str(_here / "delta_tf_gpu_wrapper.sh")
         )
         self.tf_cpu_wrapper = (
             camp_cfg.get("tf_cpu_wrapper")
             or kwargs.get("tf_cpu_wrapper")
-            or str(_here / "tf_cpu_wrapper.sh")
+            or str(_here / "delta_tf_cpu_wrapper.sh")
         )
 
         # Load experiment config, making experiment_directory and node_local_path
@@ -96,7 +117,7 @@ class DDMdWorkflow(DDSimManager):
         self.max_retries = 2  # re-queue failed sims up to this many times
 
         self.free_resources_for_train = False
-        self.call_cancel_simulations = bool(camp_cfg.get("enable_cancellation", False))
+        self.call_cancel_simulations = False  # see _check_cancellation_supported
         self.call_finalize_results = True
         self.call_evaluate_simulations = True
 
@@ -104,8 +125,8 @@ class DDMdWorkflow(DDSimManager):
         self.iteration = 0
         self.retrain_model = True
         self.prediction_threshold = float(camp_cfg.get("prediction_threshold", 0.5))
-        # Trigger training after this fraction of sims complete (not all), so
-        # prediction/cancel can fire while remaining sims are still running.
+        # Trigger training after this fraction of sims complete (not all); the
+        # iteration still ends only once every sim has completed or failed.
         self._train_after_fraction = float(camp_cfg.get("train_after_fraction", 1.0))
 
         self.register_tasks()
@@ -205,29 +226,55 @@ class DDMdWorkflow(DDSimManager):
             self.run_workflow = False
             return
 
+        # With train_after_fraction < 1, training started while sims of this
+        # iteration were still running: let them finish (or fail) before their
+        # indices are queued again, or the next iteration would run them twice.
+        await self._wait_for_iteration_sims()
+
+        # The next iteration re-runs sims 0..num_sims-1, so it starts its counts
+        # (and retries) afresh: completed_sims is a set of those same indices and
+        # would otherwise never grow past num_sims.
+        self.completed_sims.clear()
+        self.failed_sims.clear()
+        self._retry_counts.clear()
         for sim_idx in range(self.num_sims):
             await self.sim_task_queue.put({"sim_idx": sim_idx})
             self.sim_inputs[sim_idx] = None
 
     # --------------------------------------------------------------------------
-    async def add_sims_to_queue(self, *args, **kwargs):
+    async def add_sims_to_queue(self, resubmitted_sims):
+        """Re-queue sims to run again: DDSimManager calls this for a failed sim
+        (up to max_retries times).  It used to do nothing, so a failed sim was
+        never re-run nor counted, and training waited for it forever.
+
+        The sim keeps its input (sim_inputs): its initial PDB in the first
+        iteration, None (restart files) in later ones.  New iterations are
+        queued by finalize_results().
         """
-        For subseq iterations, new simulations are added
-        to the queue in finalize_results()
-        """
-        pass
+        for sim_idx in resubmitted_sims:
+            if sim_idx not in self.sim_inputs:
+                raise ValueError(f"Unable to add sim {sim_idx} to queue")
+            await self.sim_task_queue.put({"sim_idx": sim_idx})
+            self.logger.info(
+                f"Re-added sim {sim_idx} to the queue", component=self.name
+            )
+
+    # --------------------------------------------------------------------------
+    async def _wait_for_iteration_sims(self, poll: float = 1.0) -> None:
+        """Wait until every sim of this iteration has completed or failed."""
+        while len(self.completed_sims) + len(self.failed_sims) < self.num_sims:
+            await asyncio.sleep(poll)
 
     # --------------------------------------------------------------------------
     async def check_train_status(self):
-        """Return True when enough sims have completed to start training.
+        """Return True when enough sims of this iteration have completed to train.
 
         Triggers after `_train_after_fraction` of sims complete (default: all),
         so prediction/cancel can fire while remaining sims are still running.
+        finalize_results() resets the counts for each new iteration.
         """
         threshold = max(1, int(self.num_sims * self._train_after_fraction))
-        return len(self.completed_sims) + len(self.failed_sims) >= threshold * (
-            self.stage_idx + 1
-        )
+        return len(self.completed_sims) + len(self.failed_sims) >= threshold
 
     # --------------------------------------------------------------------------
     def _init_update_config(self, cfg):
@@ -304,20 +351,7 @@ class DDMdWorkflow(DDSimManager):
             cfg.task_config.model_tag = stage_api.unique_name(output_path)
             if self.stage_idx > 0:
                 cfg.task_config.init_weights_path = None
-            full_cmd = f"{tf_gpu_wrapper} {cmd}"
-            proc = await asyncio.create_subprocess_shell(
-                full_cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,
-            )
-            stdout, _ = await proc.communicate()
-            if stdout:
-                print(stdout.decode(), end="", flush=True)
-            if proc.returncode != 0:
-                self.logger.error(
-                    f"Training failed with exit code {proc.returncode}",
-                    component=self.name,
-                )
+            await self._run_stage("training", f"{tf_gpu_wrapper} {cmd}")
 
         self.training = training
 
@@ -330,20 +364,7 @@ class DDMdWorkflow(DDSimManager):
             cfg = stage_config["agent_stage"]
             stage_api = api.agent_stage
             _, cmd = _update_stage_config(stage_api, cfg, task_idx=0)
-            full_cmd = f"{tf_cpu_wrapper} {cmd}"
-            proc = await asyncio.create_subprocess_shell(
-                full_cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,
-            )
-            stdout, _ = await proc.communicate()
-            if stdout:
-                print(stdout.decode(), end="", flush=True)
-            if proc.returncode != 0:
-                self.logger.error(
-                    f"Agent stage failed with exit code {proc.returncode}",
-                    component=self.name,
-                )
+            await self._run_stage("agent", f"{tf_cpu_wrapper} {cmd}")
 
         async def evaluate_simulations():
             await agent_stage()
@@ -364,8 +385,43 @@ class DDMdWorkflow(DDSimManager):
         self.selection = selection
 
     # --------------------------------------------------------------------------
+    async def _run_stage(self, stage: str, full_cmd: str) -> None:
+        """Run a training or agent command on the head process.  A non-zero exit
+        is re-run up to max_retries times, then raises StageFailedError: the
+        workflow used to log it and carry on without a model."""
+        for attempt in range(self.max_retries + 1):
+            proc = await asyncio.create_subprocess_shell(
+                full_cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+            )
+            stdout, _ = await proc.communicate()
+            if stdout:
+                print(stdout.decode(), end="", flush=True)
+            if proc.returncode == 0:
+                return
+            if attempt < self.max_retries:
+                self.logger.warning(
+                    f"{stage} failed with exit code {proc.returncode} "
+                    f"(attempt {attempt + 1}/{self.max_retries + 1}, re-running)",
+                    component=self.name,
+                )
+        raise StageFailedError(
+            f"{self.name}: {stage} failed {self.max_retries + 1} time(s), "
+            f"last exit code {proc.returncode}: {full_cmd}"
+        )
+
+    # --------------------------------------------------------------------------
     async def train_model(self):
         """Execute one training iteration: aggregate, train, select best model."""
+        if not self.completed_sims:
+            # every sim of this iteration failed (on every attempt): training
+            # would find no MD data
+            raise StageFailedError(
+                f"{self.name}: no simulation of iteration {self.stage_idx + 1}"
+                f" completed ({len(self.failed_sims)} failed on every attempt);"
+                " see their .stderr files in the asyncflow session directory"
+            )
         self.iteration += 1
         if self.debug:
             self.logger.task_started(f"Iteration {self.iteration}", component=self.name)

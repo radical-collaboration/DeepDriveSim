@@ -8,7 +8,12 @@
 # Usage: delta_tf_cpu_wrapper.sh <python-executable> [args...]
 
 VENV_PREFIX="$(dirname "$(dirname "$1")")"
-SITE_NVIDIA="${VENV_PREFIX}/lib/python3.11/site-packages/nvidia"
+# the venv's own site-packages, whatever its Python version (3.11, 3.13, ...)
+SITE_NVIDIA="$(ls -d "${VENV_PREFIX}"/lib/python3*/site-packages/nvidia 2>/dev/null | head -1)"
+if [ -z "${SITE_NVIDIA}" ]; then
+    echo "WARNING: no nvidia/ in ${VENV_PREFIX}/lib/python3*/site-packages:" \
+         "TensorFlow may not find cuDNN/cuBLAS" >&2
+fi
 
 # CUDA toolkit and driver compat libs
 export CUDA_HOME=/opt/nvidia/hpc_sdk/Linux_x86_64/25.3/cuda/12.8
