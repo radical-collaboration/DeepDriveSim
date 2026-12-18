@@ -6,7 +6,7 @@
 
 **Deep learning-driven Adaptive Simulations**
 
-DeepDriveSim is a toolkit developed by Brookhaven National Laboratory (BNL) / RADICAL Laboratory at Rutgers University, in collaboration with Argonne National Laboratory. It implements an AI-steered ensemble simulation workflow that uses deep learning models to guide and optimize simulations in real-time.
+DeepDriveSim implements an AI-steered ensemble simulation workflow that uses deep learning models to guide and optimize simulations in real-time. DeepDriveSim is the next-generation DeepDriveMD -- a toolkit developed by Brookhaven National Laboratory (BNL) / RADICAL Laboratory at Rutgers University, in collaboration with Argonne National Laboratory. 
 
 ## Features
 
