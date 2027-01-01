@@ -255,6 +255,18 @@ class DDSimManager:
         self.sim_batch_size -= cancelled
         self.free_resources_for_train = False
 
+    def _return_slots_after_training(self) -> None:
+        """
+        Let max_sim_batch sims run again once training has ended.
+
+        _free_resources_for_training takes the slots of the sims it cancels. If
+        those were all the sims running, no other sim is left to free a slot when
+        it ends: nothing in the queue would start again, and the run would wait
+        for training data forever.
+        """
+        free = self.max_sim_batch - len(self.registered_sims)
+        self.sim_batch_size = max(self.sim_batch_size, free)
+
     # --------------------------------------------------------------------------
     async def monitor_training_data(self):
         """Poll until training data is ready."""
@@ -327,7 +339,8 @@ class DDSimManager:
                         await wm
                         wm = None
                         # Sims are running now: free slots for training (#30).
-                        if workflow.free_resources_for_train:
+                        freed = workflow.free_resources_for_train
+                        if freed:
                             await workflow._free_resources_for_training()
                         if workflow.debug:
                             workflow.logger.task_started(
@@ -337,6 +350,8 @@ class DDSimManager:
                             workflow.train_model(),
                             *(t() for t in workflow.train_models),
                         )
+                        if freed:
+                            workflow._return_slots_after_training()
                         if workflow.debug:
                             workflow.logger.task_completed(
                                 "Model Training", component=f"{workflow.name}-train"

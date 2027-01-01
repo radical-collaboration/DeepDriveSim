@@ -618,6 +618,58 @@ class TestShutdownAndDragon:
             )
         assert wf.free_resources_for_train is False
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("done_first", [4, 6, 8, 12])
+    async def test_sims_start_again_after_training(self, tmp_home, done_first):
+        """Sims cancelled for training run again, even if they were all that ran."""
+        from workflows.miniapps_workflow.miniapps_workflow import MiniAppsWorkflow
+
+        cfg = {"total_num_sim": 20, "max_sim_batch": 4, "training_cores": 4}
+        flow = MagicMock()
+        flow.block = lambda fn: fn
+        wf = MiniAppsWorkflow(
+            config=cfg, asyncflow=flow, name="slots", home_dir=str(tmp_home)
+        )
+        trained = asyncio.Event()
+        running: set = set()
+        most_after_training = 0
+
+        def simulation(sim_inputs):
+            sim_idx = sim_inputs["sim_idx"]
+
+            async def _sim():
+                nonlocal most_after_training
+                running.add(sim_idx)
+                try:
+                    if trained.is_set():
+                        most_after_training = max(most_after_training, len(running))
+                    if sim_idx >= done_first and not trained.is_set():
+                        await trained.wait()  # unless it is cancelled first
+                    await asyncio.sleep(0.01)
+                finally:
+                    running.discard(sim_idx)
+
+            return asyncio.ensure_future(_sim())
+
+        async def ready():
+            # every slot is taken, as when sims run for minutes
+            return len(wf.completed_sims) >= done_first and wf.sim_batch_size <= 0
+
+        async def train():
+            await asyncio.sleep(0.05)
+            trained.set()
+            wf.retrain_model = False
+
+        async def finalize():
+            wf.run_workflow = len(wf.completed_sims) < done_first + 4
+
+        wf.simulation, wf.check_train_status, wf.train_model = simulation, ready, train
+        wf.finalize_results, wf.sleep_time = finalize, 0.05
+        wf.call_evaluate_simulations = wf.call_cancel_simulations = False
+        await asyncio.wait_for(wf.start(), timeout=15)
+        assert len(wf.completed_sims) >= done_first + 4
+        assert most_after_training <= 4
+
 
 # ---------------------------------------------------------------------------
 # Group: the task scripts on real files
